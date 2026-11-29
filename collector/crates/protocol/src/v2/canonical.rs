@@ -263,9 +263,23 @@ fn project_activity(value: &Value) -> Result<Value, ProtocolError> {
     let Some(map) = value.as_object() else {
         return Err(ProtocolError::msg("activity must be an object"));
     };
-    let out = project_object(map, &["duration_ms", "success", "trigger", "reason", "tool_category"], "activity.")?;
-    if let Some(duration) = out.get("duration_ms") {
-        assert_uint64_string(duration, "activity.duration_ms")?;
+    let out = project_object(
+        map,
+        &[
+            "duration_ms",
+            "decode_duration_ms",
+            "ttft_ms",
+            "success",
+            "trigger",
+            "reason",
+            "tool_category",
+        ],
+        "activity.",
+    )?;
+    for field in ["duration_ms", "decode_duration_ms", "ttft_ms"] {
+        if let Some(val) = out.get(field) {
+            assert_uint64_string(val, &format!("activity.{field}"))?;
+        }
     }
     Ok(Value::Object(out))
 }

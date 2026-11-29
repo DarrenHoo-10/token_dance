@@ -10,6 +10,7 @@
   "enums": {
     "EventType": [
       "model_usage_recorded",
+      "model_timing_recorded",
       "cost_recorded",
       "session_started",
       "session_ended",
@@ -108,6 +109,8 @@
     },
     "ActivityPayload": {
       "duration_ms?": "uint64String",
+      "decode_duration_ms?": "uint64String",
+      "ttft_ms?": "uint64String",
       "success?": "boolean",
       "trigger?": "TurnTrigger",
       "reason?": "SessionEndReason",

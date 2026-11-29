@@ -526,6 +526,7 @@ fn b64_32(bytes: &[u8; 32]) -> String {
 fn parse_event_type(raw: &str) -> Result<EventType, String> {
     match raw {
         "model_usage_recorded" => Ok(EventType::ModelUsageRecorded),
+        "model_timing_recorded" => Ok(EventType::ModelTimingRecorded),
         "cost_recorded" => Ok(EventType::CostRecorded),
         "session_started" => Ok(EventType::SessionStarted),
         "session_ended" => Ok(EventType::SessionEnded),

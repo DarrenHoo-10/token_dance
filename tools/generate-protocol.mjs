@@ -133,6 +133,10 @@ function applyV2EnvelopeRules(defs, spec) {
       then: { required: ["model"], properties: { payload: { type: "object", required: ["usage", "meta"] } } }
     },
     {
+      if: { type: "object", properties: { eventType: { const: "model_timing_recorded" } }, required: ["eventType"] },
+      then: { required: ["model"], properties: { payload: { type: "object", required: ["usage", "activity", "meta"] } } }
+    },
+    {
       if: { type: "object", properties: { eventType: { const: "cost_recorded" } }, required: ["eventType"] },
       then: { properties: { payload: { type: "object", required: ["cost", "meta"] } } }
     },

@@ -466,6 +466,7 @@ fn registry_covers_all_twelve_harnesses() {
         droid_logs: dir.path().join("droid/logs"),
         qoder_projects: vec![dir.path().join("qoder")],
         antigravity_brains: vec![dir.path().join("antigravity")],
+        nexbot_stream_metrics: dir.path().join("nexbot-stream-metrics"),
     };
     let desktop_locator = roots.claude_desktop_leveldb.to_string_lossy().into_owned();
     let cli_locator = roots.claude_projects.join("session.jsonl");

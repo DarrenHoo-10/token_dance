@@ -89,23 +89,64 @@ func cacheHitRateMetric(eligibleInput, eligibleRead, pairKnown, observed int64, 
 	return m
 }
 
-// outputTPSMetric computes weighted average output tokens/sec from paired
-// tps_eligible_output_tokens and tps_eligible_duration_ms columns.
-// Denominator 0 → value null; coverage always reflects pair/observed counts.
+// outputTPSMetric computes output tokens/sec from paired totals (legacy fallback).
 func outputTPSMetric(eligibleOutput, eligibleDurationMs, pairKnown, observed int64, supported bool) domain.MetricDecimal {
-	cov := coverageFromCounts(pairKnown, observed)
+	return outputTPSMetricWithDist(eligibleOutput, eligibleDurationMs, pairKnown, observed, nil, supported)
+}
+
+// outputTPSMetricWithDist returns streaming TPS metrics where Value defaults to
+// Median (P50) whenever histogram distribution samples exist, while also
+// exposing Mean, P50, and P99. Legacy buckets without a histogram gracefully
+// fall back to weighted output_tokens / duration_sec.
+func outputTPSMetricWithDist(
+	eligibleOutput, eligibleDurationMs, pairKnown, observed int64,
+	dist *domain.TPSDistribution,
+	supported bool,
+) domain.MetricDecimal {
 	known := pairKnown
+	if dist != nil && dist.Count > known {
+		known = dist.Count
+	}
 	obs := observed
+	if known > obs {
+		obs = known
+	}
+	cov := coverageFromCounts(known, obs)
 	m := domain.MetricDecimal{
-		Supported:     supported && pairKnown > 0 && eligibleDurationMs > 0,
 		KnownCount:    &known,
 		ObservedCount: &obs,
 		Coverage:      &cov,
+	}
+	if dist != nil && dist.Count > 0 {
+		mean, okMean := dist.Mean()
+		p50, okP50 := dist.Quantile(0.50)
+		p99, okP99 := dist.Quantile(0.99)
+		if okP50 {
+			p50Str := fmt.Sprintf("%.2f", p50)
+			m.Value = &p50Str
+			m.P50 = &p50Str
+			m.Supported = supported
+		}
+		if okMean {
+			meanStr := fmt.Sprintf("%.2f", mean)
+			m.Mean = &meanStr
+			if m.Value == nil {
+				m.Value = &meanStr
+				m.Supported = supported
+			}
+		}
+		if okP99 {
+			p99Str := fmt.Sprintf("%.2f", p99)
+			m.P99 = &p99Str
+		}
+		return m
 	}
 	if pairKnown > 0 && eligibleDurationMs > 0 {
 		tps := float64(eligibleOutput) / (float64(eligibleDurationMs) / 1000.0)
 		tpsStr := fmt.Sprintf("%.2f", tps)
 		m.Value = &tpsStr
+		m.Mean = &tpsStr
+		m.Supported = supported
 	}
 	return m
 }

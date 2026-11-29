@@ -12,7 +12,7 @@ export type DecimalString = string;
 export type HmacSha256 = string;
 export type Base64Url32 = string;
 
-export const EventTypeValues = ["model_usage_recorded","cost_recorded","session_started","session_ended","turn_started","turn_completed","tool_invoked","skill_invoked","code_changed"] as const;
+export const EventTypeValues = ["model_usage_recorded","model_timing_recorded","cost_recorded","session_started","session_ended","turn_started","turn_completed","tool_invoked","skill_invoked","code_changed"] as const;
 export type EventType = (typeof EventTypeValues)[number];
 
 export const AckResultValues = ["accepted","duplicate","discarded","retry","blocked","conflict","invalid"] as const;
@@ -77,6 +77,8 @@ export interface CodePayload {
 
 export interface ActivityPayload {
   duration_ms?: UInt64String
+  decode_duration_ms?: UInt64String
+  ttft_ms?: UInt64String
   success?: boolean
   trigger?: TurnTrigger
   reason?: SessionEndReason

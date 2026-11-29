@@ -103,9 +103,11 @@ fn local_payload_to_hash_payload(local: &Value) -> Result<Value, String> {
             "activity" => {
                 let mut activity = value.clone();
                 if let Some(map) = activity.as_object_mut() {
-                    if let Some(Value::Number(n)) = map.get("duration_ms").cloned() {
-                        if let Some(u) = n.as_u64() {
-                            map.insert("duration_ms".into(), Value::String(u.to_string()));
+                    for field in ["duration_ms", "decode_duration_ms", "ttft_ms"] {
+                        if let Some(Value::Number(n)) = map.get(field).cloned() {
+                            if let Some(u) = n.as_u64() {
+                                map.insert(field.into(), Value::String(u.to_string()));
+                            }
                         }
                     }
                 }

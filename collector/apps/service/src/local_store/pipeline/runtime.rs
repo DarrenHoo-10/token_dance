@@ -167,6 +167,7 @@ impl PipelineRuntime {
                 roots.pi_sessions.clone(),
                 roots.workbuddy_history.clone(),
                 roots.doubao_history.clone(),
+                roots.nexbot_stream_metrics.clone(),
             ]);
             for path in paths {
                 // Missing roots are recovered by the periodic discovery pass.
@@ -623,6 +624,7 @@ pub fn adapter_roots_from_detection(
         droid_logs: source_path(detection, OfficialAgent::Droid)
             .unwrap_or_else(|| home.join(".factory").join("logs")),
         antigravity_brains: super::adapters::antigravity_brain_roots(&home),
+        nexbot_stream_metrics: home.join(".nexbot").join("stream-metrics"),
         qoder_projects: source_paths(detection, OfficialAgent::Qoder)
             .map(|roots| roots.into_iter().map(|(_, path)| path).collect())
             .unwrap_or_else(|| {
@@ -690,6 +692,7 @@ pub fn adapter_roots_for_fixture(identity_secret: Vec<u8>, root: &Path) -> Adapt
         droid_logs: root.join("droid/logs"),
         qoder_projects: vec![root.join("qoder")],
         antigravity_brains: super::adapters::antigravity_brain_roots(root),
+        nexbot_stream_metrics: root.join("nexbot-stream-metrics"),
     }
 }
 

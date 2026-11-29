@@ -24,6 +24,7 @@
       "type": "string",
       "enum": [
         "model_usage_recorded",
+        "model_timing_recorded",
         "cost_recorded",
         "session_started",
         "session_ended",
@@ -273,6 +274,16 @@
           "pattern": "^(0|[1-9][0-9]*)$",
           "maxLength": 20
         },
+        "decode_duration_ms": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "maxLength": 20
+        },
+        "ttft_ms": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "maxLength": 20
+        },
         "success": {
           "type": "boolean"
         },
@@ -511,6 +522,34 @@
                 "type": "object",
                 "required": [
                   "usage",
+                  "meta"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "eventType": {
+                "const": "model_timing_recorded"
+              }
+            },
+            "required": [
+              "eventType"
+            ]
+          },
+          "then": {
+            "required": [
+              "model"
+            ],
+            "properties": {
+              "payload": {
+                "type": "object",
+                "required": [
+                  "usage",
+                  "activity",
                   "meta"
                 ]
               }

@@ -164,6 +164,9 @@ fn apply_event_metrics(
         "model_usage_recorded" => {
             apply_usage(tx, grain, bucket, event, &payload, semantics, now_ms, 1)?
         }
+        "model_timing_recorded" => {
+            apply_timing(tx, grain, bucket, event, &payload, semantics, now_ms, 1)?
+        }
         "code_changed" => apply_code(tx, grain, bucket, event, &payload, semantics, now_ms, 1)?,
         "tool_invoked" => {
             bump_harness(
@@ -359,17 +362,74 @@ fn apply_usage(
         }
     }
     let output_tok = json_i64(payload, "/usage/output_tokens");
-    let duration_ms = json_i64(payload, "/activity/duration_ms");
+    let duration_ms = json_i64(payload, "/activity/decode_duration_ms")
+        .or_else(|| json_i64(payload, "/activity/duration_ms"));
     if let (Some(out), Some(dur)) = (output_tok, duration_ms) {
-        if dur > 0 {
-            sets.push(("tps_eligible_output_tokens", out));
-            sets.push(("tps_eligible_duration_ms", dur));
-            sets.push(("tps_pair_known_count", 1));
+        if out >= 16 && dur >= 300 {
+            let tps = (out as f64) / ((dur as f64) / 1000.0);
+            if (0.5..=600.0).contains(&tps) {
+                sets.push(("tps_eligible_output_tokens", out));
+                sets.push(("tps_eligible_duration_ms", dur));
+                sets.push(("tps_pair_known_count", 1));
+            }
         }
     }
     for (_, v) in &mut sets {
         *v *= sign;
     }
+    bump_model_metrics(
+        tx,
+        grain,
+        bucket,
+        &event.harness_id,
+        event.model_key,
+        now_ms,
+        &sets,
+    )?;
+    Ok(())
+}
+
+fn apply_timing(
+    tx: &Transaction<'_>,
+    grain: Grain,
+    bucket: i64,
+    event: &EventRow,
+    payload: &Value,
+    semantics: i64,
+    now_ms: i64,
+    sign: i64,
+) -> Result<(), PipelineError> {
+    let acc = accuracy(payload);
+    if acc != "exact" && acc != "derived" {
+        return Ok(());
+    }
+    let output_tok = json_i64(payload, "/usage/output_tokens");
+    let duration_ms = json_i64(payload, "/activity/decode_duration_ms")
+        .or_else(|| json_i64(payload, "/activity/duration_ms"));
+    let (Some(out), Some(dur)) = (output_tok, duration_ms) else {
+        return Ok(());
+    };
+    if out < 16 || dur < 300 {
+        return Ok(());
+    }
+    let tps = (out as f64) / ((dur as f64) / 1000.0);
+    if !(0.5..=600.0).contains(&tps) {
+        return Ok(());
+    }
+    ensure_model_metrics(
+        tx,
+        grain,
+        bucket,
+        &event.harness_id,
+        event.model_key,
+        semantics,
+        now_ms,
+    )?;
+    let sets = [
+        ("tps_eligible_output_tokens", out * sign),
+        ("tps_eligible_duration_ms", dur * sign),
+        ("tps_pair_known_count", sign),
+    ];
     bump_model_metrics(
         tx,
         grain,

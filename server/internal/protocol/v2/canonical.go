@@ -331,12 +331,12 @@ func projectActivity(value any) (map[string]any, error) {
 	out := map[string]any{}
 	for key, child := range obj {
 		switch key {
-		case "duration_ms", "success", "trigger", "reason", "tool_category":
+		case "duration_ms", "decode_duration_ms", "ttft_ms", "success", "trigger", "reason", "tool_category":
 			if child == nil {
 				continue
 			}
-			if key == "duration_ms" {
-				if err := assertUint64String(child, "activity.duration_ms"); err != nil {
+			if key == "duration_ms" || key == "decode_duration_ms" || key == "ttft_ms" {
+				if err := assertUint64String(child, "activity."+key); err != nil {
 					return nil, err
 				}
 			}

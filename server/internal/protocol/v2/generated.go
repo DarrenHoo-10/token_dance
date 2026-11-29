@@ -17,15 +17,16 @@ type Base64Url32 string
 type EventType string
 
 const (
-	EventTypeModelUsageRecorded EventType = "model_usage_recorded"
-	EventTypeCostRecorded       EventType = "cost_recorded"
-	EventTypeSessionStarted     EventType = "session_started"
-	EventTypeSessionEnded       EventType = "session_ended"
-	EventTypeTurnStarted        EventType = "turn_started"
-	EventTypeTurnCompleted      EventType = "turn_completed"
-	EventTypeToolInvoked        EventType = "tool_invoked"
-	EventTypeSkillInvoked       EventType = "skill_invoked"
-	EventTypeCodeChanged        EventType = "code_changed"
+	EventTypeModelUsageRecorded  EventType = "model_usage_recorded"
+	EventTypeModelTimingRecorded EventType = "model_timing_recorded"
+	EventTypeCostRecorded        EventType = "cost_recorded"
+	EventTypeSessionStarted      EventType = "session_started"
+	EventTypeSessionEnded        EventType = "session_ended"
+	EventTypeTurnStarted         EventType = "turn_started"
+	EventTypeTurnCompleted       EventType = "turn_completed"
+	EventTypeToolInvoked         EventType = "tool_invoked"
+	EventTypeSkillInvoked        EventType = "skill_invoked"
+	EventTypeCodeChanged         EventType = "code_changed"
 )
 
 type AckResult string
@@ -143,11 +144,13 @@ type CodePayload struct {
 }
 
 type ActivityPayload struct {
-	DurationMs   *UInt64String     `json:"duration_ms,omitempty"`
-	Success      *bool             `json:"success,omitempty"`
-	Trigger      *TurnTrigger      `json:"trigger,omitempty"`
-	Reason       *SessionEndReason `json:"reason,omitempty"`
-	ToolCategory *string           `json:"tool_category,omitempty"`
+	DurationMs       *UInt64String     `json:"duration_ms,omitempty"`
+	DecodeDurationMs *UInt64String     `json:"decode_duration_ms,omitempty"`
+	TtftMs           *UInt64String     `json:"ttft_ms,omitempty"`
+	Success          *bool             `json:"success,omitempty"`
+	Trigger          *TurnTrigger      `json:"trigger,omitempty"`
+	Reason           *SessionEndReason `json:"reason,omitempty"`
+	ToolCategory     *string           `json:"tool_category,omitempty"`
 }
 
 type ContextPayload struct {

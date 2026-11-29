@@ -75,6 +75,68 @@ impl ZcodeStrategy {
             _ => None,
         }
     }
+
+    /// Build the `model_usage` projection dynamically so real ZCode databases
+    /// supply native `first_token_at`, `completed_at`, `duration_ms`, and
+    /// `time_to_first_token_ms`, while minimal test schemas still succeed.
+    fn usage_sql_for(db_path: &Path) -> String {
+        let cols: std::collections::HashSet<String> = rusqlite::Connection::open_with_flags(
+            db_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .ok()
+        .and_then(|conn| {
+            let mut stmt = conn.prepare("PRAGMA table_info(model_usage)").ok()?;
+            let rows = stmt
+                .query_map([], |row| row.get::<_, String>(1))
+                .ok()?
+                .filter_map(Result::ok)
+                .collect();
+            Some(rows)
+        })
+        .unwrap_or_default();
+
+        if cols.is_empty() {
+            return SQL_USAGE.to_string();
+        }
+        let mut fields = vec![
+            "'type','step_finish'".to_string(),
+            "'id',rowid".to_string(),
+            "'sessionId',session_id".to_string(),
+            "'provider',provider_id".to_string(),
+            "'model',model_id".to_string(),
+            "'inputTokens',input_tokens".to_string(),
+            "'outputTokens',output_tokens".to_string(),
+            "'totalTokens',computed_total_tokens".to_string(),
+            "'timestamp',COALESCE(completed_at, 0)".to_string(),
+            "'status',status".to_string(),
+        ];
+        if cols.contains("cache_read_input_tokens") {
+            fields.push("'cacheReadTokens',cache_read_input_tokens".into());
+        }
+        if cols.contains("cache_creation_input_tokens") {
+            fields.push("'cacheWriteTokens',cache_creation_input_tokens".into());
+        }
+        if cols.contains("reasoning_tokens") {
+            fields.push("'reasoningTokens',reasoning_tokens".into());
+        }
+        if cols.contains("first_token_at") {
+            fields.push("'firstTokenAt',first_token_at".into());
+        }
+        if cols.contains("completed_at") {
+            fields.push("'completedAt',completed_at".into());
+        }
+        if cols.contains("duration_ms") {
+            fields.push("'durationMs',duration_ms".into());
+        }
+        if cols.contains("time_to_first_token_ms") {
+            fields.push("'ttftMs',time_to_first_token_ms".into());
+        }
+        format!(
+            "SELECT rowid, COALESCE(completed_at, 0) AS updated_at, status, json_object({}) FROM model_usage WHERE rowid > ?1 ORDER BY rowid",
+            fields.join(",")
+        )
+    }
 }
 
 impl HarnessStrategy for ZcodeStrategy {
@@ -121,14 +183,19 @@ impl HarnessStrategy for ZcodeStrategy {
         committed: &CheckpointView,
         budget: ReadBudget,
     ) -> Result<RawBatch, RunnerError> {
-        let Some((mode, sql)) = Self::stream_mode(stream_key) else {
+        let Some((mode, default_sql)) = Self::stream_mode(stream_key) else {
             return Err(RunnerError::InvalidArgument(format!(
                 "unknown zcode stream {stream_key}"
             )));
         };
+        let dynamic_sql = if stream_key == STREAM_USAGE {
+            Self::usage_sql_for(Path::new(locator_ref))
+        } else {
+            default_sql.to_string()
+        };
         let result = read_sqlite_change_stream(
             Path::new(locator_ref),
-            sql,
+            &dynamic_sql,
             &committed.cursor_json,
             mode,
             budget,
@@ -252,6 +319,48 @@ impl HarnessStrategy for ZcodeStrategy {
                 if let Some(write) = u64_field(o, "cacheWriteTokens") {
                     fact.payload_sections["usage"]["cache_write_tokens"] = json!(write);
                 }
+                let to_ms = |v: u64| {
+                    if v > 1_000_000_000 && v < 1_000_000_000_000 {
+                        v.saturating_mul(1000)
+                    } else {
+                        v
+                    }
+                };
+                let ttft_ms = u64_field(o, "ttftMs").filter(|v| *v > 0 && *v <= 300_000);
+                let duration_ms = u64_field(o, "durationMs").filter(|v| *v > 0 && *v <= 3_600_000);
+                let decode_ms = match (u64_field(o, "firstTokenAt"), u64_field(o, "completedAt")) {
+                    (Some(first), Some(done)) => {
+                        let f = to_ms(first);
+                        let d = to_ms(done);
+                        if d > f && d - f <= 3_600_000 {
+                            Some(d - f)
+                        } else {
+                            None
+                        }
+                    }
+                    _ => match (duration_ms, ttft_ms) {
+                        (Some(dur), Some(ttft)) if dur > ttft => Some(dur - ttft),
+                        _ => None,
+                    },
+                };
+                let mut has_timing = false;
+                if decode_ms.is_some() || duration_ms.is_some() || ttft_ms.is_some() {
+                    let mut activity = serde_json::Map::new();
+                    if let Some(d) = decode_ms {
+                        activity.insert("decode_duration_ms".into(), json!(d));
+                        has_timing = true;
+                    }
+                    if let Some(d) = duration_ms {
+                        activity.insert("duration_ms".into(), json!(d));
+                        has_timing = true;
+                    }
+                    if let Some(t) = ttft_ms {
+                        activity.insert("ttft_ms".into(), json!(t));
+                    }
+                    if !activity.is_empty() {
+                        fact.payload_sections["activity"] = Value::Object(activity);
+                    }
+                }
                 if let Some(model) = str_field(o, "model").filter(|s| !s.is_empty()) {
                     let provider = str_field(o, "provider").unwrap_or_else(|| HARNESS_ID.into());
                     if let Some(allocate) = &self.model_allocator {
@@ -259,8 +368,10 @@ impl HarnessStrategy for ZcodeStrategy {
                     }
                     fact.model_identity = Some((provider, model));
                 }
-                fact.fact_revision = 2;
-                fact.event_id = super::identity::event_id(&self.identity_secret, &fact.fact_key, 2);
+                let revision = if has_timing { 3 } else { 2 };
+                fact.fact_revision = revision;
+                fact.event_id =
+                    super::identity::event_id(&self.identity_secret, &fact.fact_key, revision);
                 Ok(DecodeOutcome::Emit(vec![fact]))
             }
             "skill" => {

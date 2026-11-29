@@ -3,6 +3,8 @@ package mysql
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"math/big"
 	"strings"
@@ -161,6 +163,64 @@ func ApplyModelMetricDeltaTx(ctx context.Context, tx *sql.Tx, userID, installati
 		ON DUPLICATE KEY UPDATE %s`, insertCols, placeholders, updates)
 	if _, err := tx.ExecContext(ctx, query, args...); err != nil {
 		return fmt.Errorf("apply model metric delta: %w", err)
+	}
+	return nil
+}
+
+// ApplyModelTPSDistributionTx merges a streaming TPS histogram delta (+1 or -1)
+// into telemetry_model_metrics.tps_distribution_json inside the active transaction.
+func ApplyModelTPSDistributionTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	installationID, grain string,
+	bucketStart int64,
+	harnessID string,
+	modelKey uint64,
+	nowMs int64,
+	delta *domain.TPSDistribution,
+	sign int64,
+) error {
+	if delta == nil || delta.IsEmpty() || sign == 0 {
+		return nil
+	}
+	var raw sql.NullString
+	err := tx.QueryRowContext(ctx, `
+		SELECT tps_distribution_json
+		FROM telemetry_model_metrics
+		WHERE installation_id = ? AND grain = ? AND bucket_start = ?
+		  AND harness_id = ? AND model_key = ? AND delete_at IS NULL
+		FOR UPDATE`,
+		installationID, grain, bucketStart, harnessID, modelKey,
+	).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("load model tps distribution: %w", err)
+	}
+	merged := &domain.TPSDistribution{}
+	if raw.Valid && len(raw.String) > 0 {
+		if existing := domain.ParseTPSDistribution([]byte(raw.String)); existing != nil {
+			merged = existing
+		}
+	}
+	merged.Merge(delta, sign)
+	var nextVal any
+	if !merged.IsEmpty() {
+		encoded, err := json.Marshal(merged)
+		if err != nil {
+			return fmt.Errorf("marshal model tps distribution: %w", err)
+		}
+		nextVal = string(encoded)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE telemetry_model_metrics
+		SET tps_distribution_json = ?, updated_at = ?
+		WHERE installation_id = ? AND grain = ? AND bucket_start = ?
+		  AND harness_id = ? AND model_key = ? AND delete_at IS NULL`,
+		nextVal, nowMs, installationID, grain, bucketStart, harnessID, modelKey,
+	); err != nil {
+		return fmt.Errorf("update model tps distribution: %w", err)
 	}
 	return nil
 }

@@ -516,6 +516,9 @@ const (
 
 type MetricDecimal struct {
 	Value         *string         `json:"value"`
+	Mean          *string         `json:"mean,omitempty"`
+	P50           *string         `json:"p50,omitempty"`
+	P99           *string         `json:"p99,omitempty"`
 	Supported     bool            `json:"supported"`
 	KnownCount    *int64          `json:"knownCount,omitempty"`
 	ObservedCount *int64          `json:"observedCount,omitempty"`

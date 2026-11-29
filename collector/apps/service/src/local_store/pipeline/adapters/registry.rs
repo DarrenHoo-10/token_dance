@@ -38,6 +38,8 @@ pub struct AdapterRoots {
     /// Qoder transcript roots: intl `~/.qoder/projects` + CN `~/.qoder-cn/projects`.
     pub qoder_projects: Vec<PathBuf>,
     pub antigravity_brains: Vec<PathBuf>,
+    /// NexBot built-in stream-timing NDJSON directory (`~/.nexbot/stream-metrics`).
+    pub nexbot_stream_metrics: PathBuf,
 }
 
 pub struct HarnessRegistry {
@@ -157,12 +159,24 @@ impl HarnessRegistry {
         )));
         strategy_source_ids.push(None);
         strategies.push(Box::new(AntigravityStrategy::with_skills(
-            roots.identity_secret,
+            roots.identity_secret.clone(),
             roots.antigravity_brains,
             book.clone(),
             skill_allocator,
         )));
         strategy_source_ids.push(None);
+        for (harness_id, file_name) in [
+            ("claude-code", "claude-code.jsonl"),
+            ("codex", "codex.jsonl"),
+            ("antigravity", "antigravity.jsonl"),
+        ] {
+            strategies.push(Box::new(super::nexbot_timing::NexbotTimingStrategy::new(
+                harness_id,
+                roots.identity_secret.clone(),
+                roots.nexbot_stream_metrics.join(file_name),
+            )));
+            strategy_source_ids.push(None);
+        }
 
         Self {
             skill_book: book,

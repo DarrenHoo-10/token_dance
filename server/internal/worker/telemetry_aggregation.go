@@ -413,12 +413,17 @@ func (w *Worker) applyTelemetryContribution(
 	harnessDelta := map[string]int64{}
 	modelDelta := map[string]int64{}
 	skillDelta := map[string]int64{}
+	var tpsDistDelta *domain.TPSDistribution
 
 	switch v2.EventType(ev.EventType) {
 	case v2.EventTypeModelUsageRecorded:
 		if err := accumulateUsage(payload, modelDelta); err != nil {
 			return false, err
 		}
+		tpsDistDelta = extractTPSDistribution(payload)
+	case v2.EventTypeModelTimingRecorded:
+		accumulateTiming(payload, modelDelta)
+		tpsDistDelta = extractTPSDistribution(payload)
 	case v2.EventTypeCodeChanged:
 		accumulateCode(payload, harnessDelta)
 	case v2.EventTypeToolInvoked:
@@ -462,6 +467,11 @@ func (w *Worker) applyTelemetryContribution(
 	if len(modelDelta) > 0 {
 		if err := mysqlstore.ApplyModelMetricDeltaTx(ctx, tx, ev.UserID, ev.InstallationID, grain, bucketStart, ev.HarnessID, ev.ModelKey, semantics, nowMs, modelDelta); err != nil {
 			return false, err
+		}
+		if tpsDistDelta != nil {
+			if err := mysqlstore.ApplyModelTPSDistributionTx(ctx, tx, ev.InstallationID, grain, bucketStart, ev.HarnessID, ev.ModelKey, nowMs, tpsDistDelta, 1); err != nil {
+				return false, err
+			}
 		}
 		changed = true
 	}
@@ -681,18 +691,69 @@ func accumulateUsage(payload *v2.EventPayload, d map[string]int64) error {
 			d["cache_pair_known_count"] += 1
 		}
 	}
-	// Paired output-token + generation-duration sample for weighted TPS.
-	if u.OutputTokens != nil && payload.Activity != nil && payload.Activity.DurationMs != nil {
-		outV, err1 := strconv.ParseUint(string(*u.OutputTokens), 10, 64)
-		durMs, err2 := strconv.ParseUint(string(*payload.Activity.DurationMs), 10, 64)
-		if err1 == nil && err2 == nil && durMs > 0 {
-			d["tps_eligible_output_tokens"] += int64(outV)
-			d["tps_eligible_duration_ms"] += int64(durMs)
-			d["tps_pair_known_count"] += 1
-		}
-	}
+	// Paired output-token + generation-duration sample for TPS (prefers pure decode_duration_ms).
+	accumulateTiming(payload, d)
 	_ = total
 	return nil
+}
+
+func resolveTPSDurationMs(payload *v2.EventPayload) (uint64, bool) {
+	if payload == nil || payload.Activity == nil {
+		return 0, false
+	}
+	if payload.Activity.DecodeDurationMs != nil {
+		if durMs, err := strconv.ParseUint(string(*payload.Activity.DecodeDurationMs), 10, 64); err == nil && durMs > 0 {
+			return durMs, true
+		}
+	}
+	if payload.Activity.DurationMs != nil {
+		if durMs, err := strconv.ParseUint(string(*payload.Activity.DurationMs), 10, 64); err == nil && durMs > 0 {
+			return durMs, true
+		}
+	}
+	return 0, false
+}
+
+func accumulateTiming(payload *v2.EventPayload, d map[string]int64) {
+	if payload == nil || payload.Usage == nil || payload.Usage.OutputTokens == nil {
+		return
+	}
+	outV, err := strconv.ParseUint(string(*payload.Usage.OutputTokens), 10, 64)
+	if err != nil {
+		return
+	}
+	durMs, ok := resolveTPSDurationMs(payload)
+	if !ok {
+		return
+	}
+	d["tps_eligible_output_tokens"] += int64(outV)
+	d["tps_eligible_duration_ms"] += int64(durMs)
+	d["tps_pair_known_count"] += 1
+}
+
+func extractTPSDistribution(payload *v2.EventPayload) *domain.TPSDistribution {
+	if payload == nil || payload.Usage == nil || payload.Usage.OutputTokens == nil {
+		return nil
+	}
+	outV, err := strconv.ParseUint(string(*payload.Usage.OutputTokens), 10, 64)
+	if err != nil {
+		return nil
+	}
+	durMs, ok := resolveTPSDurationMs(payload)
+	if !ok {
+		return nil
+	}
+	tps, eligible := domain.EligibleStreamingTPS(outV, durMs)
+	if !eligible {
+		return nil
+	}
+	var ttftPtr *uint64
+	if payload.Activity != nil && payload.Activity.TtftMs != nil {
+		if v, err := strconv.ParseUint(string(*payload.Activity.TtftMs), 10, 64); err == nil && v > 0 {
+			ttftPtr = &v
+		}
+	}
+	return domain.NewSingleTPSDistribution(tps, ttftPtr)
 }
 
 func accumulateCode(payload *v2.EventPayload, d map[string]int64) {
@@ -892,7 +953,9 @@ func decodeB64URL32(s string) ([32]byte, error) {
 // prepareFactRevision replaces older applied usage/code contributions atomically.
 // The event rows retain ingestion identity; only this grain's processing state changes.
 func (w *Worker) prepareFactRevision(ctx context.Context, tx *sql.Tx, grain string, ev *telemetryEventRow, nowMs int64) (bool, error) {
-	if ev.EventType != string(v2.EventTypeModelUsageRecorded) && ev.EventType != "code_changed" {
+	if ev.EventType != string(v2.EventTypeModelUsageRecorded) &&
+		ev.EventType != string(v2.EventTypeModelTimingRecorded) &&
+		ev.EventType != "code_changed" {
 		return true, nil
 	}
 	var key []byte
@@ -939,10 +1002,17 @@ func (w *Worker) prepareFactRevision(ctx context.Context, tx *sql.Tx, grain stri
 			return false, err
 		}
 		delta := map[string]int64{}
+		var priorDist *domain.TPSDistribution
 		if ev.EventType == "code_changed" {
 			accumulateCode(&payload, delta)
-		} else if err = accumulateUsage(&payload, delta); err != nil {
-			return false, err
+		} else if ev.EventType == string(v2.EventTypeModelTimingRecorded) {
+			accumulateTiming(&payload, delta)
+			priorDist = extractTPSDistribution(&payload)
+		} else {
+			if err = accumulateUsage(&payload, delta); err != nil {
+				return false, err
+			}
+			priorDist = extractTPSDistribution(&payload)
 		}
 		for k, v := range delta {
 			delta[k] = -v
@@ -955,6 +1025,9 @@ func (w *Worker) prepareFactRevision(ctx context.Context, tx *sql.Tx, grain stri
 			err = mysqlstore.ApplyHarnessMetricDeltaTx(ctx, tx, ev.UserID, ev.InstallationID, grain, bucket, ev.HarnessID, p.semantics, nowMs, delta)
 		} else {
 			err = mysqlstore.ApplyModelMetricDeltaTx(ctx, tx, ev.UserID, ev.InstallationID, grain, bucket, ev.HarnessID, p.model, p.semantics, nowMs, delta)
+			if err == nil && priorDist != nil {
+				err = mysqlstore.ApplyModelTPSDistributionTx(ctx, tx, ev.InstallationID, grain, bucket, ev.HarnessID, p.model, nowMs, priorDist, -1)
+			}
 		}
 		if err != nil {
 			return false, err

@@ -18,6 +18,7 @@ mod identity;
 mod jsonl_harness;
 mod jsonl_io;
 mod native_jsonl;
+mod nexbot_timing;
 mod opencode;
 mod qoder;
 mod registry;

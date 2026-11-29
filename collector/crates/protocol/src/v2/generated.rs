@@ -18,6 +18,8 @@ pub type Base64Url32 = String;
 pub enum EventType {
     #[serde(rename = "model_usage_recorded")]
     ModelUsageRecorded,
+    #[serde(rename = "model_timing_recorded")]
+    ModelTimingRecorded,
     #[serde(rename = "cost_recorded")]
     CostRecorded,
     #[serde(rename = "session_started")]
@@ -220,6 +222,12 @@ pub struct ActivityPayload {
     #[serde(rename = "duration_ms")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<UInt64String>,
+    #[serde(rename = "decode_duration_ms")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decode_duration_ms: Option<UInt64String>,
+    #[serde(rename = "ttft_ms")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ttft_ms: Option<UInt64String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub success: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]

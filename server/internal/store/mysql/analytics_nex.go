@@ -77,6 +77,66 @@ func (s *analyticsStore) exclusiveModelTokensEx(
 	return tokens, nil
 }
 
+func (s *analyticsStore) queryTPSDistributionsByKey(
+	ctx context.Context,
+	userID, grain string,
+	fromMs, toMs int64,
+	keyExpr string,
+	keyArgs []any,
+	joinModels bool,
+	agent string, hasAgent bool,
+	inst string, hasInst bool,
+	provider string, hasProvider bool,
+	model string, hasModel bool,
+) (map[string]*domain.TPSDistribution, error) {
+	query := `
+		SELECT ` + keyExpr + ` AS grp_key, m.tps_distribution_json
+		FROM bound_telemetry_model_metrics m`
+	args := make([]any, 0, len(keyArgs)+8)
+	args = append(args, keyArgs...)
+	if joinModels || hasProvider || hasModel {
+		query += ` JOIN telemetry_models tm ON tm.id = m.model_key`
+	}
+	query += `
+		WHERE m.user_id = ? AND m.grain = '` + grain + `' AND m.delete_at IS NULL
+		  AND m.bucket_start >= ? AND m.bucket_start <= ?
+		  AND m.tps_distribution_json IS NOT NULL`
+	args = append(args, userID, fromMs, toMs)
+	query, args = appendDim(query, args, "m.harness_id", agent, hasAgent)
+	query, args = appendDim(query, args, "m.installation_id", inst, hasInst)
+	query, args = appendDim(query, args, "tm.provider_id", provider, hasProvider)
+	query, args = appendDim(query, args, "tm.model_id", model, hasModel)
+
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make(map[string]*domain.TPSDistribution)
+	for rows.Next() {
+		var key string
+		var raw sql.NullString
+		if err := rows.Scan(&key, &raw); err != nil {
+			return nil, err
+		}
+		if !raw.Valid || raw.String == "" {
+			continue
+		}
+		parsed := domain.ParseTPSDistribution([]byte(raw.String))
+		if parsed == nil || parsed.IsEmpty() {
+			continue
+		}
+		acc := out[key]
+		if acc == nil {
+			acc = &domain.TPSDistribution{}
+			out[key] = acc
+		}
+		acc.Merge(parsed, 1)
+	}
+	return out, rows.Err()
+}
+
 // GetPersonalSummaryEx returns the full personal summary including paired TPS,
 // cache hit rate, cache/reasoning breakdown, deduplicated session counts, tool/skill
 // counts, code diff stats, and optional installationId filtering.
@@ -311,7 +371,8 @@ func (s *analyticsStore) GetPersonalSummaryEx(
 	var inputMetric, outputMetric, durationMetric, messageMetric, userMessageMetric domain.MetricBigInt
 	var cacheReadMetric, cacheWriteMetric, reasoningMetric *domain.MetricBigInt
 	var cacheHitMetric domain.MetricDecimal
-	tpsMetric := outputTPSMetric(tpsOut, tpsDur, tpsPairKnown, usageObserved, true)
+	tpsDists, _ := s.queryTPSDistributionsByKey(ctx, userID, grain, fromMs, toMs, "'*'", nil, false, agent, hasAgent, inst, hasInst, "", false, model, hasModel)
+	tpsMetric := outputTPSMetricWithDist(tpsOut, tpsDur, tpsPairKnown, usageObserved, tpsDists["*"], true)
 
 	if rowCount == 0 {
 		zeroStr := "0"
@@ -515,6 +576,7 @@ func (s *analyticsStore) GetTokenTrendEx(
 	}
 	defer rows.Close()
 
+	tpsDistsByDate, _ := s.queryTPSDistributionsByKey(ctx, userID, grain, fromMs, toMs, dateSQL, nil, false, agent, hasAgent, inst, hasInst, provider, hasProvider, model, hasModel)
 	points := make([]domain.TrendPoint, 0)
 	var maxComputedAtNull sql.NullTime
 	var maxAggVerNull sql.NullInt64
@@ -542,7 +604,7 @@ func (s *analyticsStore) GetTokenTrendEx(
 		}
 
 		cacheMetric := cacheHitRateMetric(cEligIn.Int64, cEligRd.Int64, cPairKnown, usageObs, true)
-		tpsMetric := outputTPSMetric(tpsEligOut.Int64, tpsEligDur.Int64, tpsPairKnown, usageObs, true)
+		tpsMetric := outputTPSMetricWithDist(tpsEligOut.Int64, tpsEligDur.Int64, tpsPairKnown, usageObs, tpsDistsByDate[dStr], true)
 
 		pt := domain.TrendPoint{
 			Date:         dStr,
@@ -739,6 +801,7 @@ func (s *analyticsStore) getStackedTokenTrend(
 	}
 	sort.Strings(dates)
 
+	tpsDistsByDate, _ := s.queryTPSDistributionsByKey(ctx, userID, grain, fromMs, toMs, dateSQL, nil, joinModels, agent, hasAgent, inst, hasInst, provider, hasProvider, model, hasModel)
 	points := make([]domain.TrendPoint, 0, len(dates))
 	for _, d := range dates {
 		da := byDate[d]
@@ -756,7 +819,7 @@ func (s *analyticsStore) getStackedTokenTrend(
 		}
 		totStr := fmt.Sprintf("%d", da.total)
 		cacheMetric := cacheHitRateMetric(da.cEligIn, da.cEligRd, da.cPair, da.obs, true)
-		tpsMetric := outputTPSMetric(da.tpsOut, da.tpsDur, da.tpsPair, da.obs, true)
+		tpsMetric := outputTPSMetricWithDist(da.tpsOut, da.tpsDur, da.tpsPair, da.obs, tpsDistsByDate[d], true)
 		points = append(points, domain.TrendPoint{
 			Date:         d,
 			TokenTotal:   &totStr,
@@ -939,6 +1002,7 @@ func (s *analyticsStore) GetAgentBreakdownEx(
 	}
 
 	costsByAgent, _ := s.queryCostsByDimension(ctx, userID, grain, fromMs, toMs, "harness", agent, hasAgent, inst, hasInst, model, hasModel)
+	tpsByAgent, _ := s.queryTPSDistributionsByKey(ctx, userID, grain, fromMs, toMs, "m.harness_id", nil, false, agent, hasAgent, inst, hasInst, "", false, model, hasModel)
 	items := make([]domain.BreakdownItem, 0, len(raw))
 	for _, it := range raw {
 		pct := 0.0
@@ -946,7 +1010,7 @@ func (s *analyticsStore) GetAgentBreakdownEx(
 			pct = math.Round(float64(it.tokens)*1000.0/float64(sumTokens)) / 10.0
 		}
 		cacheM := cacheHitRateMetric(it.cacheEligInput, it.cacheEligRead, it.cachePairKnown, it.usageObserved, true)
-		tpsM := outputTPSMetric(it.tpsEligOutput, it.tpsEligDuration, it.tpsPairKnown, it.usageObserved, true)
+		tpsM := outputTPSMetricWithDist(it.tpsEligOutput, it.tpsEligDuration, it.tpsPairKnown, it.usageObserved, tpsByAgent[it.key], true)
 		items = append(items, domain.BreakdownItem{
 			Key:              it.key,
 			Label:            it.label,
@@ -1083,8 +1147,23 @@ func (s *analyticsStore) GetModelBreakdownEx(
 		base := foldKeyWithAliases(rawModelID, aliases)
 		costsByBase[base] = append(costsByBase[base], list...)
 	}
+	rawTPSByModel, _ := s.queryTPSDistributionsByKey(ctx, userID, grain, fromMs, toMs, "tm.model_id", nil, true, agent, hasAgent, inst, hasInst, "", false, "", false)
+	tpsByBase := make(map[string]*domain.TPSDistribution)
+	for rawModelID, dist := range rawTPSByModel {
+		base := foldKeyWithAliases(rawModelID, aliases)
+		acc := tpsByBase[base]
+		if acc == nil {
+			acc = &domain.TPSDistribution{}
+			tpsByBase[base] = acc
+		}
+		acc.Merge(dist, 1)
+	}
 
-	list := make([]richBreakdownRow, 0, len(folded))
+	type modelRowWithBase struct {
+		base string
+		row  richBreakdownRow
+	}
+	list := make([]modelRowWithBase, 0, len(folded))
 	for base, fm := range folded {
 		dominant := ""
 		for modelID, tokens := range fm.variants {
@@ -1102,23 +1181,24 @@ func (s *analyticsStore) GetModelBreakdownEx(
 		row.key = dominant
 		row.label = dominant
 		row.costs = costsByBase[base]
-		list = append(list, row)
+		list = append(list, modelRowWithBase{base: base, row: row})
 	}
 	sort.Slice(list, func(i, j int) bool {
-		if list[i].tokens == list[j].tokens {
-			return list[i].key < list[j].key
+		if list[i].row.tokens == list[j].row.tokens {
+			return list[i].row.key < list[j].row.key
 		}
-		return list[i].tokens > list[j].tokens
+		return list[i].row.tokens > list[j].row.tokens
 	})
 
 	items := make([]domain.BreakdownItem, 0, len(list))
-	for _, it := range list {
+	for _, entry := range list {
+		it := entry.row
 		pct := 0.0
 		if sumTokens > 0 {
 			pct = math.Round(float64(it.tokens)*1000.0/float64(sumTokens)) / 10.0
 		}
 		cacheM := cacheHitRateMetric(it.cacheEligInput, it.cacheEligRead, it.cachePairKnown, it.usageObserved, true)
-		tpsM := outputTPSMetric(it.tpsEligOutput, it.tpsEligDuration, it.tpsPairKnown, it.usageObserved, true)
+		tpsM := outputTPSMetricWithDist(it.tpsEligOutput, it.tpsEligDuration, it.tpsPairKnown, it.usageObserved, tpsByBase[entry.base], true)
 		items = append(items, domain.BreakdownItem{
 			Key:              it.key,
 			Label:            it.label,
@@ -1432,6 +1512,11 @@ func (s *analyticsStore) GetHourlyDistribution(
 		}
 	}
 
+	tpsByHour, _ := s.queryTPSDistributionsByKey(
+		ctx, userID, "hour", fromMs, toMs,
+		"CAST(CAST(MOD(FLOOR((m.bucket_start / 60000 + ?) / 60), 24) AS SIGNED) AS CHAR)",
+		[]any{tzOffsetMinutes}, false, agent, hasAgent, inst, hasInst, "", false, model, hasModel,
+	)
 	var peakHour *int
 	var peakTokens uint64
 	var maxComputedAtNull sql.NullTime
@@ -1446,7 +1531,7 @@ func (s *analyticsStore) GetHourlyDistribution(
 		h = ((h % 24) + 24) % 24
 		maxNullTime(&maxComputedAtNull, compAt)
 		cacheM := cacheHitRateMetric(cIn, cRd, cPair, obs, true)
-		tpsM := outputTPSMetric(tpsOut, tpsDur, tpsPair, obs, true)
+		tpsM := outputTPSMetricWithDist(tpsOut, tpsDur, tpsPair, obs, tpsByHour[fmt.Sprintf("%d", h)], true)
 		hours[h] = domain.HourlyBucket{
 			Hour:            h,
 			TokenTotal:      fmt.Sprintf("%d", tokens),
