@@ -107,6 +107,7 @@ func ApplyModelMetricDeltaTx(ctx context.Context, tx *sql.Tx, userID, installati
 		"output_known_count", "cache_read_known_count", "cache_write_known_count",
 		"reasoning_known_count", "tool_extra_known_count",
 		"cache_eligible_input_tokens", "cache_eligible_read_tokens", "cache_pair_known_count",
+		"tps_eligible_output_tokens", "tps_eligible_duration_ms", "tps_pair_known_count",
 	}
 	negative := false
 	for _, value := range d {

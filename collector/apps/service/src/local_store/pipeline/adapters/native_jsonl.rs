@@ -232,6 +232,21 @@ fn usage(
     if let Some(v) = write {
         fact.payload_sections["usage"]["cache_write_tokens"] = json!(v);
     }
+    if let Some(dur) = number(
+        u,
+        &[
+            "duration_ms",
+            "durationMs",
+            "latency_ms",
+            "latencyMs",
+            "elapsed_ms",
+            "generation_time_ms",
+        ],
+    )
+    .filter(|d| *d > 0 && *d <= 3_600_000)
+    {
+        fact.payload_sections["activity"] = json!({ "duration_ms": dur });
+    }
     fact.fact_revision = revision;
     fact.event_id = super::identity::event_id(c.secret, &fact.fact_key, revision);
     Some(fact)
@@ -442,6 +457,22 @@ pub fn decode(c: &Context, value: &Value, state: &mut DecoderState) -> Option<Ve
             revision,
         ) {
             f.usage_identity = usage_identity(c, native_session.as_deref(), &id);
+            if f.payload_sections.pointer("/activity/duration_ms").is_none() {
+                if let Some(dur) = number(
+                    message,
+                    &["duration_ms", "durationMs", "latency_ms", "latencyMs"],
+                )
+                .or_else(|| {
+                    number(
+                        value,
+                        &["duration_ms", "durationMs", "latency_ms", "latencyMs"],
+                    )
+                })
+                .filter(|d| *d > 0 && *d <= 3_600_000)
+                {
+                    f.payload_sections["activity"] = json!({ "duration_ms": dur });
+                }
+            }
             out.push(f);
         }
     }

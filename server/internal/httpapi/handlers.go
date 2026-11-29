@@ -658,7 +658,12 @@ func (h *Handlers) GetSummary(w http.ResponseWriter, r *http.Request) {
 	user := GetUserFromContext(r.Context())
 	rangeKey := r.URL.Query().Get("range")
 
-	summary, err := h.analytics.GetPersonalSummaryFiltered(r.Context(), user.UserID, rangeKey, r.URL.Query().Get("from"), r.URL.Query().Get("to"), queryFilterID(r, "agent"), queryFilterID(r, "model"))
+	filter := domain.AnalyticsFilter{
+		AgentID:        queryFilterID(r, "agent"),
+		ModelID:        queryFilterID(r, "model"),
+		InstallationID: queryFilterID(r, "installationId"),
+	}
+	summary, err := h.analytics.GetPersonalSummaryEx(r.Context(), user.UserID, rangeKey, r.URL.Query().Get("from"), r.URL.Query().Get("to"), filter)
 	if err != nil {
 		WriteError(w, r, err)
 		return
@@ -671,18 +676,14 @@ func (h *Handlers) GetTokenTrends(w http.ResponseWriter, r *http.Request) {
 	rangeKey := r.URL.Query().Get("range")
 	mode := r.URL.Query().Get("mode")
 
-	var agentID, providerID, modelID *string
-	if v := r.URL.Query().Get("agent"); v != "" && v != "all" {
-		agentID = &v
-	}
-	if v := r.URL.Query().Get("provider"); v != "" && v != "all" {
-		providerID = &v
-	}
-	if v := r.URL.Query().Get("model"); v != "" && v != "all" {
-		modelID = &v
+	filter := domain.AnalyticsFilter{
+		AgentID:        queryFilterID(r, "agent"),
+		ProviderID:     queryFilterID(r, "provider"),
+		ModelID:        queryFilterID(r, "model"),
+		InstallationID: queryFilterID(r, "installationId"),
 	}
 
-	trend, err := h.analytics.GetTokenTrendRange(r.Context(), user.UserID, rangeKey, r.URL.Query().Get("from"), r.URL.Query().Get("to"), mode, agentID, providerID, modelID)
+	trend, err := h.analytics.GetTokenTrendEx(r.Context(), user.UserID, rangeKey, r.URL.Query().Get("from"), r.URL.Query().Get("to"), mode, filter)
 	if err != nil {
 		WriteError(w, r, err)
 		return
@@ -694,7 +695,12 @@ func (h *Handlers) GetAgentBreakdowns(w http.ResponseWriter, r *http.Request) {
 	user := GetUserFromContext(r.Context())
 	rangeKey := r.URL.Query().Get("range")
 
-	resp, err := h.analytics.GetAgentBreakdownFiltered(r.Context(), user.UserID, rangeKey, r.URL.Query().Get("from"), r.URL.Query().Get("to"), queryFilterID(r, "agent"), queryFilterID(r, "model"))
+	filter := domain.AnalyticsFilter{
+		AgentID:        queryFilterID(r, "agent"),
+		ModelID:        queryFilterID(r, "model"),
+		InstallationID: queryFilterID(r, "installationId"),
+	}
+	resp, err := h.analytics.GetAgentBreakdownEx(r.Context(), user.UserID, rangeKey, r.URL.Query().Get("from"), r.URL.Query().Get("to"), filter)
 	if err != nil {
 		WriteError(w, r, err)
 		return
@@ -706,7 +712,11 @@ func (h *Handlers) GetModelBreakdowns(w http.ResponseWriter, r *http.Request) {
 	user := GetUserFromContext(r.Context())
 	rangeKey := r.URL.Query().Get("range")
 
-	resp, err := h.analytics.GetModelBreakdownFiltered(r.Context(), user.UserID, rangeKey, r.URL.Query().Get("from"), r.URL.Query().Get("to"), queryFilterID(r, "agent"))
+	filter := domain.AnalyticsFilter{
+		AgentID:        queryFilterID(r, "agent"),
+		InstallationID: queryFilterID(r, "installationId"),
+	}
+	resp, err := h.analytics.GetModelBreakdownEx(r.Context(), user.UserID, rangeKey, r.URL.Query().Get("from"), r.URL.Query().Get("to"), filter)
 	if err != nil {
 		WriteError(w, r, err)
 		return
@@ -718,7 +728,11 @@ func (h *Handlers) GetSkills(w http.ResponseWriter, r *http.Request) {
 	user := GetUserFromContext(r.Context())
 	rangeKey := r.URL.Query().Get("range")
 
-	resp, err := h.analytics.GetSkillRankingFiltered(r.Context(), user.UserID, rangeKey, r.URL.Query().Get("from"), r.URL.Query().Get("to"), queryFilterID(r, "agent"))
+	filter := domain.AnalyticsFilter{
+		AgentID:        queryFilterID(r, "agent"),
+		InstallationID: queryFilterID(r, "installationId"),
+	}
+	resp, err := h.analytics.GetSkillRankingEx(r.Context(), user.UserID, rangeKey, r.URL.Query().Get("from"), r.URL.Query().Get("to"), filter)
 	if err != nil {
 		WriteError(w, r, err)
 		return
@@ -730,7 +744,11 @@ func (h *Handlers) GetCalendar(w http.ResponseWriter, r *http.Request) {
 	user := GetUserFromContext(r.Context())
 	rangeKey := r.URL.Query().Get("range")
 
-	resp, err := h.analytics.GetActivityCalendarRange(r.Context(), user.UserID, rangeKey, r.URL.Query().Get("from"), r.URL.Query().Get("to"))
+	filter := domain.AnalyticsFilter{
+		AgentID:        queryFilterID(r, "agent"),
+		InstallationID: queryFilterID(r, "installationId"),
+	}
+	resp, err := h.analytics.GetActivityCalendarEx(r.Context(), user.UserID, rangeKey, r.URL.Query().Get("from"), r.URL.Query().Get("to"), filter)
 	if err != nil {
 		WriteError(w, r, err)
 		return
@@ -762,14 +780,7 @@ func (h *Handlers) GetActivity(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handlers) GetFilterOptions(w http.ResponseWriter, r *http.Request) {
 	user := GetUserFromContext(r.Context())
-	rangeKey := r.URL.Query().Get("range")
-	var opts *domain.FilterOptions
-	var err error
-	if rangeKey == "" {
-		opts, err = h.analytics.GetFilterOptions(r.Context(), user.UserID)
-	} else {
-		opts, err = h.analytics.GetFilterOptionsRange(r.Context(), user.UserID, rangeKey, r.URL.Query().Get("from"), r.URL.Query().Get("to"))
-	}
+	opts, err := h.analytics.GetFilterOptionsEx(r.Context(), user.UserID, r.URL.Query().Get("range"), r.URL.Query().Get("from"), r.URL.Query().Get("to"))
 	if err != nil {
 		WriteError(w, r, err)
 		return

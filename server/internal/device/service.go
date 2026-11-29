@@ -24,6 +24,7 @@ type Service struct {
 	store       store.DeviceStore
 	ingestStore store.IngestStore
 	authStore   store.AuthStore
+	quotaStore  store.QuotaStore
 	cfg         *config.Config
 	clk         clock.Clock
 }
@@ -36,6 +37,7 @@ func NewService(st store.Store, cfg *config.Config, clk clock.Clock) *Service {
 		store:       st.Device(),
 		ingestStore: st.Ingest(),
 		authStore:   st.Auth(),
+		quotaStore:  st.Quotas(),
 		cfg:         cfg,
 		clk:         clk,
 	}

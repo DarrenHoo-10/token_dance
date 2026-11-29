@@ -40,6 +40,7 @@ func (s *Store) Leaderboard() store.LeaderboardStore {
 }
 func (s *Store) Media() store.MediaStore { return &mediaStore{db: s.db} }
 func (s *Store) Teams() store.TeamsStore { return &teamsStore{db: s.db} }
+func (s *Store) Quotas() store.QuotaStore { return &quotaStore{db: s.db} }
 
 // Helper conversions for database/sql scanning
 

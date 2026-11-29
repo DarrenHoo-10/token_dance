@@ -130,6 +130,23 @@ func NewRouterWithTeams(
 		cr.Use(mw.RateLimit(120, time.Minute))
 		cr.Get("/telemetry/capabilities", handlers.GetTelemetryCapabilities)
 		cr.Post("/telemetry/events", handlers.IngestTelemetryEventsV2)
+		cr.Post("/telemetry/quotas", handlers.IngestTelemetryQuotasV2)
+	})
+
+	// Internal S2S routes for nex_bot Core BFF (HMAC authenticated)
+	r.Route("/api/internal/nex", func(nr chi.Router) {
+		nr.Use(mw.RequireNexInternalAuth)
+		nr.Post("/collector-bootstrap", handlers.NexCollectorBootstrap)
+		nr.Get("/summary", handlers.GetSummary)
+		nr.Get("/trends/tokens", handlers.GetTokenTrends)
+		nr.Get("/breakdowns/agents", handlers.GetAgentBreakdowns)
+		nr.Get("/breakdowns/models", handlers.GetModelBreakdowns)
+		nr.Get("/skills", handlers.GetSkills)
+		nr.Get("/calendar", handlers.GetCalendar)
+		nr.Get("/hourly-distribution", handlers.GetHourlyDistribution)
+		nr.Get("/filter-options", handlers.GetFilterOptions)
+		nr.Get("/quotas", handlers.GetUserQuotas)
+		nr.Get("/devices", handlers.ListDevices)
 	})
 
 	// User Web API /api/v1
@@ -198,6 +215,8 @@ func NewRouterWithTeams(
 			mr.Get("/breakdowns/models", handlers.GetModelBreakdowns)
 			mr.Get("/skills", handlers.GetSkills)
 			mr.Get("/calendar", handlers.GetCalendar)
+			mr.Get("/hourly-distribution", handlers.GetHourlyDistribution)
+			mr.Get("/quotas", handlers.GetUserQuotas)
 			mr.Get("/activity", handlers.GetActivity)
 			mr.Get("/filter-options", handlers.GetFilterOptions)
 

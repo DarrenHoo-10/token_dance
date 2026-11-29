@@ -203,6 +203,27 @@ mod tests {
     }
 }
 
+/// Paired TPS columns on `model_metrics` (added after v3 shipped).
+/// Fresh databases get them from the canonical DDL; existing files ALTER here.
+pub fn ensure_tps_columns(conn: &Connection) -> Result<(), PipelineError> {
+    let has: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('model_metrics') WHERE name='tps_eligible_output_tokens'",
+        [],
+        |r| r.get(0),
+    )?;
+    if has > 0 {
+        return Ok(());
+    }
+    let tx = conn.unchecked_transaction()?;
+    tx.execute_batch(
+        "ALTER TABLE model_metrics ADD COLUMN tps_eligible_output_tokens INTEGER NOT NULL DEFAULT 0 CHECK(tps_eligible_output_tokens>=0);
+         ALTER TABLE model_metrics ADD COLUMN tps_eligible_duration_ms INTEGER NOT NULL DEFAULT 0 CHECK(tps_eligible_duration_ms>=0);
+         ALTER TABLE model_metrics ADD COLUMN tps_pair_known_count INTEGER NOT NULL DEFAULT 0 CHECK(tps_pair_known_count>=0);",
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
 /// Cross-device usage identity columns on `events` (added after v3 shipped).
 /// Fresh databases get them from the canonical DDL; existing files ALTER here.
 pub fn ensure_usage_identity_columns(conn: &Connection) -> Result<(), PipelineError> {

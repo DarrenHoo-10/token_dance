@@ -19,6 +19,7 @@ import (
 type Service struct {
 	store      store.AnalyticsStore
 	pStore     store.ProfileStore
+	qStore     store.QuotaStore
 	clk        clock.Clock
 	cursorKeys config.VersionedKeyring
 }
@@ -31,7 +32,13 @@ func NewServiceWithConfig(st store.Store, cfg *config.Config, clk clock.Clock) *
 	if clk == nil {
 		clk = clock.RealClock{}
 	}
-	return &Service{store: st.Analytics(), pStore: st.Profile(), clk: clk, cursorKeys: cfg.IdempotencyKeys}
+	return &Service{
+		store:      st.Analytics(),
+		pStore:     st.Profile(),
+		qStore:     st.Quotas(),
+		clk:        clk,
+		cursorKeys: cfg.IdempotencyKeys,
+	}
 }
 
 // ResolveTimeRange cuts the rolling 24h and calendar 7d/30d/10w/all/custom
@@ -186,6 +193,95 @@ func (s *Service) GetFilterOptionsRange(ctx context.Context, userID, rangeKey, f
 		return nil, err
 	}
 	return s.store.GetFilterOptionsInRange(ctx, userID, r)
+}
+
+func (s *Service) GetPersonalSummaryEx(ctx context.Context, userID, rangeKey, from, to string, filter domain.AnalyticsFilter) (*domain.PersonalSummary, error) {
+	r, err := s.profileRange(ctx, userID, rangeKey, from, to)
+	if err != nil {
+		return nil, err
+	}
+	return s.store.GetPersonalSummaryEx(ctx, userID, r, filter)
+}
+
+func (s *Service) GetTokenTrendEx(ctx context.Context, userID, rangeKey, from, to, mode string, filter domain.AnalyticsFilter) (*domain.TrendResponse, error) {
+	switch mode {
+	case "total", "structure", "by_model", "by_harness":
+	default:
+		mode = "total"
+	}
+	r, err := s.profileRange(ctx, userID, rangeKey, from, to)
+	if err != nil {
+		return nil, err
+	}
+	return s.store.GetTokenTrendEx(ctx, userID, r, mode, filter)
+}
+
+func (s *Service) GetAgentBreakdownEx(ctx context.Context, userID, rangeKey, from, to string, filter domain.AnalyticsFilter) (*domain.BreakdownResponse, error) {
+	r, err := s.profileRange(ctx, userID, rangeKey, from, to)
+	if err != nil {
+		return nil, err
+	}
+	return s.store.GetAgentBreakdownEx(ctx, userID, r, filter)
+}
+
+func (s *Service) GetModelBreakdownEx(ctx context.Context, userID, rangeKey, from, to string, filter domain.AnalyticsFilter) (*domain.BreakdownResponse, error) {
+	r, err := s.profileRange(ctx, userID, rangeKey, from, to)
+	if err != nil {
+		return nil, err
+	}
+	return s.store.GetModelBreakdownEx(ctx, userID, r, filter)
+}
+
+func (s *Service) GetSkillRankingEx(ctx context.Context, userID, rangeKey, from, to string, filter domain.AnalyticsFilter) (*domain.SkillsResponse, error) {
+	r, err := s.profileRange(ctx, userID, rangeKey, from, to)
+	if err != nil {
+		return nil, err
+	}
+	return s.store.GetSkillRankingEx(ctx, userID, r, filter)
+}
+
+func (s *Service) GetActivityCalendarEx(ctx context.Context, userID, rangeKey, from, to string, filter domain.AnalyticsFilter) (*domain.CalendarResponse, error) {
+	r, err := s.profileRange(ctx, userID, rangeKey, from, to)
+	if err != nil {
+		return nil, err
+	}
+	return s.store.GetActivityCalendarEx(ctx, userID, r, filter)
+}
+
+func (s *Service) GetHourlyDistribution(ctx context.Context, userID, rangeKey, from, to string, filter domain.AnalyticsFilter, tzOffsetMinutes int) (*domain.HourlyDistributionResponse, error) {
+	r, err := s.profileRange(ctx, userID, rangeKey, from, to)
+	if err != nil {
+		return nil, err
+	}
+	return s.store.GetHourlyDistribution(ctx, userID, r, filter, tzOffsetMinutes)
+}
+
+func (s *Service) GetFilterOptionsEx(ctx context.Context, userID, rangeKey, from, to string) (*domain.FilterOptions, error) {
+	if rangeKey == "" {
+		return s.store.GetFilterOptionsEx(ctx, userID, nil)
+	}
+	r, err := s.profileRange(ctx, userID, rangeKey, from, to)
+	if err != nil {
+		return nil, err
+	}
+	return s.store.GetFilterOptionsEx(ctx, userID, &r)
+}
+
+func (s *Service) GetUserQuotas(ctx context.Context, userID string, installationID *string) (*domain.UserQuotasResponse, error) {
+	if s.qStore == nil {
+		return &domain.UserQuotasResponse{Devices: []domain.DeviceQuotaGroup{}, GeneratedAt: s.clk.Now().UTC()}, nil
+	}
+	devices, err := s.qStore.ListUserQuotas(ctx, userID, installationID)
+	if err != nil {
+		return nil, domain.NewAppError(500, "INTERNAL_ERROR", "api.internal", "failed to query user quotas", nil, err)
+	}
+	if devices == nil {
+		devices = []domain.DeviceQuotaGroup{}
+	}
+	return &domain.UserQuotasResponse{
+		Devices:     devices,
+		GeneratedAt: s.clk.Now().UTC(),
+	}, nil
 }
 
 type activityCursor struct {

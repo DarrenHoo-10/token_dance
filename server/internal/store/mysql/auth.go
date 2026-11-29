@@ -728,15 +728,15 @@ func (s *authStore) ResolveSession(ctx context.Context, tokenHash [32]byte, now 
 		       s.user_agent_hash, s.ip_prefix_hash, s.last_seen_at,
 		       s.idle_expires_at, s.absolute_expires_at, s.revoked_at, s.revoke_reason,
 		       s.created_at, s.updated_at,
-		       u.auth_subject_hash, u.email_lookup_hash, u.email_ciphertext,
+		       u.nex_user_id, u.auth_subject_hash, u.email_lookup_hash, u.email_ciphertext,
 		       u.handle, u.email_verified_at, u.display_name, u.avatar_url, u.avatar_object_id,
 		       u.bio, u.account_status, u.leaderboard_visibility, u.timezone_name, u.locale,
 		       u.onboarding_completed_at, u.profile_version, u.public_profile_updated_at,
 		       u.created_at, u.updated_at, u.deleted_at,
-		       c.credential_version
+		       COALESCE(c.credential_version, 1)
 		FROM user_sessions s
 		JOIN users u ON s.user_id = u.user_id
-		JOIN user_password_credentials c ON u.user_id = c.user_id
+		LEFT JOIN user_password_credentials c ON u.user_id = c.user_id
 		WHERE s.session_token_hash = ?
 		LIMIT 1`
 
@@ -744,7 +744,7 @@ func (s *authStore) ResolveSession(ctx context.Context, tokenHash [32]byte, now 
 	var u domain.User
 	var credVer uint32
 	var sessTokenHash, csrfTokenHash, userAgentHash, ipPrefixHash []byte
-	var devLabel, revokeReason sql.NullString
+	var devLabel, revokeReason, nexUserID sql.NullString
 	var revokedAt sql.NullTime
 	var authSubHash, emailHash []byte
 	var handle, avatarURL, avatarObjID, bio sql.NullString
@@ -767,6 +767,7 @@ func (s *authStore) ResolveSession(ctx context.Context, tokenHash [32]byte, now 
 		&revokeReason,
 		&sess.CreatedAt,
 		&sess.UpdatedAt,
+		&nexUserID,
 		&authSubHash,
 		&emailHash,
 		&u.EmailCiphertext,
@@ -814,6 +815,7 @@ func (s *authStore) ResolveSession(ctx context.Context, tokenHash [32]byte, now 
 	sess.RevokeReason = ptrFromNullString(revokeReason)
 
 	u.UserID = sess.UserID
+	u.NexUserID = ptrFromNullString(nexUserID)
 	u.AuthSubjectHash = scanBytes32(authSubHash)
 	u.EmailLookupHash = scanBytes32Ptr(emailHash)
 	u.Handle = ptrFromNullString(handle)
@@ -826,6 +828,190 @@ func (s *authStore) ResolveSession(ctx context.Context, tokenHash [32]byte, now 
 	u.DeletedAt = ptrFromNullTime(deletedAt)
 
 	return &sess, &u, nil
+}
+
+func (s *authStore) FindUserByNexUserID(ctx context.Context, nexUserID string) (*domain.User, error) {
+	query := `
+		SELECT user_id, nex_user_id, auth_subject_hash, email_lookup_hash, email_ciphertext,
+		       handle, email_verified_at, display_name, avatar_url, avatar_object_id,
+		       bio, account_status, leaderboard_visibility, timezone_name, locale,
+		       onboarding_completed_at, profile_version, public_profile_updated_at,
+		       created_at, updated_at, deleted_at
+		FROM users
+		WHERE nex_user_id = ?
+		  AND (account_status != 'deleted' OR account_status IS NULL)
+		LIMIT 1`
+
+	var u domain.User
+	var authSubHash, emailHash []byte
+	var nexID, handle, avatarURL, avatarObjID, bio sql.NullString
+	var emailVerifiedAt, onboardingCompletedAt, publicProfileUpdatedAt, deletedAt sql.NullTime
+
+	err := s.db.QueryRowContext(ctx, query, nexUserID).Scan(
+		&u.UserID,
+		&nexID,
+		&authSubHash,
+		&emailHash,
+		&u.EmailCiphertext,
+		&handle,
+		&emailVerifiedAt,
+		&u.DisplayName,
+		&avatarURL,
+		&avatarObjID,
+		&bio,
+		&u.AccountStatus,
+		&u.LeaderboardVisibility,
+		&u.TimezoneName,
+		&u.Locale,
+		&onboardingCompletedAt,
+		&u.ProfileVersion,
+		&publicProfileUpdatedAt,
+		&u.CreatedAt,
+		&u.UpdatedAt,
+		&deletedAt,
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, domain.ErrNotFound
+		}
+		return nil, fmt.Errorf("failed to query user by nex_user_id: %w", err)
+	}
+
+	u.NexUserID = ptrFromNullString(nexID)
+	u.AuthSubjectHash = scanBytes32(authSubHash)
+	u.EmailLookupHash = scanBytes32Ptr(emailHash)
+	u.Handle = ptrFromNullString(handle)
+	u.EmailVerifiedAt = ptrFromNullTime(emailVerifiedAt)
+	u.AvatarURL = ptrFromNullString(avatarURL)
+	u.AvatarObjectID = ptrFromNullString(avatarObjID)
+	u.Bio = ptrFromNullString(bio)
+	u.OnboardingCompletedAt = ptrFromNullTime(onboardingCompletedAt)
+	u.PublicProfileUpdatedAt = ptrFromNullTime(publicProfileUpdatedAt)
+	u.DeletedAt = ptrFromNullTime(deletedAt)
+	return &u, nil
+}
+
+func (s *authStore) BindNexUserID(ctx context.Context, userID, nexUserID string, now time.Time) error {
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE users
+		SET nex_user_id = ?, updated_at = ?
+		WHERE user_id = ? AND (nex_user_id IS NULL OR nex_user_id = ?)`,
+		nexUserID, now, userID, nexUserID,
+	)
+	if err != nil {
+		if isDuplicateKey(err) {
+			return domain.ErrConflict
+		}
+		return fmt.Errorf("bind nex_user_id: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return domain.ErrConflict
+	}
+	return nil
+}
+
+func (s *authStore) CreateNexProvisionedUserTx(ctx context.Context, user domain.User, privacy domain.UserPrivacySettings, now time.Time) (*domain.User, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin nex user provision tx: %w", err)
+	}
+	defer tx.Rollback()
+
+	userLocale := user.Locale
+	if userLocale != "zh-CN" && userLocale != "en-US" {
+		userLocale = "zh-CN"
+	}
+	userTimezone := user.TimezoneName
+	if userTimezone == "" {
+		userTimezone = "Asia/Shanghai"
+	}
+	createdAt := user.CreatedAt
+	if createdAt.IsZero() {
+		createdAt = now
+	}
+	updatedAt := user.UpdatedAt
+	if updatedAt.IsZero() {
+		updatedAt = now
+	}
+
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO users (
+			user_id, nex_user_id, auth_subject_hash, email_lookup_hash, email_ciphertext, handle,
+			email_verified_at, display_name, avatar_url, avatar_object_id, bio,
+			account_status, leaderboard_visibility, timezone_name, locale,
+			onboarding_completed_at, profile_version, public_profile_updated_at,
+			created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		user.UserID,
+		nullStringFromPtr(user.NexUserID),
+		bytes32Slice(user.AuthSubjectHash),
+		bytes32PtrSlice(user.EmailLookupHash),
+		user.EmailCiphertext,
+		nullStringFromPtr(user.Handle),
+		nullTimeFromPtr(user.EmailVerifiedAt),
+		user.DisplayName,
+		nullStringFromPtr(user.AvatarURL),
+		nullStringFromPtr(user.AvatarObjectID),
+		nullStringFromPtr(user.Bio),
+		user.AccountStatus,
+		user.LeaderboardVisibility,
+		userTimezone,
+		userLocale,
+		nullTimeFromPtr(user.OnboardingCompletedAt),
+		user.ProfileVersion,
+		nullTimeFromPtr(user.PublicProfileUpdatedAt),
+		createdAt,
+		updatedAt,
+	)
+	if err != nil {
+		if isDuplicateKey(err) {
+			return nil, domain.ErrAccountExists
+		}
+		return nil, fmt.Errorf("insert nex provisioned user: %w", err)
+	}
+
+	privVersion := privacy.PrivacyVersion
+	if privVersion == 0 {
+		privVersion = 1
+	}
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO user_privacy_settings (
+			user_id, public_profile_enabled, show_bio, show_token_total,
+			show_trends, show_activity_calendar, show_agent_breakdown,
+			show_skill_ranking, show_achievements, privacy_version,
+			created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		user.UserID,
+		privacy.PublicProfileEnabled,
+		privacy.ShowBio,
+		privacy.ShowTokenTotal,
+		privacy.ShowTrends,
+		privacy.ShowActivityCalendar,
+		privacy.ShowAgentBreakdown,
+		privacy.ShowSkillRanking,
+		privacy.ShowAchievements,
+		privVersion,
+		now,
+		now,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("insert nex user privacy settings: %w", err)
+	}
+
+	if err := InsertZeroWindowScoresTx(ctx, tx, user.UserID, createdAt, now); err != nil {
+		return nil, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit nex user provision: %w", err)
+	}
+
+	out := user
+	out.Locale = userLocale
+	out.TimezoneName = userTimezone
+	out.CreatedAt = createdAt
+	out.UpdatedAt = updatedAt
+	return &out, nil
 }
 
 func (s *authStore) RevokeSession(ctx context.Context, sessionID string, reason string, now time.Time) error {

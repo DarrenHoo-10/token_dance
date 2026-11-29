@@ -148,7 +148,7 @@ impl HarnessRegistry {
             secret,
             roots.doubao_history,
             book.clone(),
-            skill_allocator,
+            skill_allocator.clone(),
         )));
         strategy_source_ids.push(None);
         strategies.push(Box::new(DroidStrategy::new(
@@ -156,9 +156,11 @@ impl HarnessRegistry {
             roots.droid_logs,
         )));
         strategy_source_ids.push(None);
-        strategies.push(Box::new(AntigravityStrategy::new(
+        strategies.push(Box::new(AntigravityStrategy::with_skills(
             roots.identity_secret,
             roots.antigravity_brains,
+            book.clone(),
+            skill_allocator,
         )));
         strategy_source_ids.push(None);
 

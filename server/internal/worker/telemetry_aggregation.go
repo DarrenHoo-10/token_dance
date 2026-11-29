@@ -681,6 +681,16 @@ func accumulateUsage(payload *v2.EventPayload, d map[string]int64) error {
 			d["cache_pair_known_count"] += 1
 		}
 	}
+	// Paired output-token + generation-duration sample for weighted TPS.
+	if u.OutputTokens != nil && payload.Activity != nil && payload.Activity.DurationMs != nil {
+		outV, err1 := strconv.ParseUint(string(*u.OutputTokens), 10, 64)
+		durMs, err2 := strconv.ParseUint(string(*payload.Activity.DurationMs), 10, 64)
+		if err1 == nil && err2 == nil && durMs > 0 {
+			d["tps_eligible_output_tokens"] += int64(outV)
+			d["tps_eligible_duration_ms"] += int64(durMs)
+			d["tps_pair_known_count"] += 1
+		}
+	}
 	_ = total
 	return nil
 }

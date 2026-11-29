@@ -358,6 +358,15 @@ fn apply_usage(
             sets.push(("cache_pair_known_count", 1));
         }
     }
+    let output_tok = json_i64(payload, "/usage/output_tokens");
+    let duration_ms = json_i64(payload, "/activity/duration_ms");
+    if let (Some(out), Some(dur)) = (output_tok, duration_ms) {
+        if dur > 0 {
+            sets.push(("tps_eligible_output_tokens", out));
+            sets.push(("tps_eligible_duration_ms", dur));
+            sets.push(("tps_pair_known_count", 1));
+        }
+    }
     for (_, v) in &mut sets {
         *v *= sign;
     }
@@ -676,15 +685,23 @@ fn apply_activity(
 }
 
 fn parse_hex32(s: &str) -> Option<[u8; 32]> {
-    // Local payloads may store parent as JSON string hex or we skip if not 64 hex chars.
-    if s.len() != 64 {
-        return None;
+    if s.len() == 64 {
+        let mut out = [0u8; 32];
+        for i in 0..32 {
+            out[i] = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok()?;
+        }
+        return Some(out);
     }
-    let mut out = [0u8; 32];
-    for i in 0..32 {
-        out[i] = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok()?;
+    use base64::Engine as _;
+    let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(s)
+        .ok()?;
+    if decoded.len() == 32 {
+        let mut out = [0u8; 32];
+        out.copy_from_slice(&decoded);
+        return Some(out);
     }
-    Some(out)
+    None
 }
 
 fn apply_cost(

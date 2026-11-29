@@ -255,6 +255,8 @@ pub enum OsType {
     Windows,
     #[serde(rename = "macos")]
     Macos,
+    #[serde(rename = "linux")]
+    Linux,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

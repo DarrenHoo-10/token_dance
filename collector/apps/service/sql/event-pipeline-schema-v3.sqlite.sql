@@ -216,6 +216,9 @@ CREATE TABLE model_metrics (
  cache_eligible_input_tokens INTEGER NOT NULL DEFAULT 0 CHECK(cache_eligible_input_tokens>=0), -- 输入和缓存读取均已知的同一请求集合之输入 Token 总和
  cache_eligible_read_tokens INTEGER NOT NULL DEFAULT 0 CHECK(cache_eligible_read_tokens>=0), -- 与 cache_eligible_input_tokens 同一集合的缓存读取 Token 总和
  cache_pair_known_count INTEGER NOT NULL DEFAULT 0 CHECK(cache_pair_known_count>=0), -- 完整输入和缓存读取同时已知的请求样本数
+ tps_eligible_output_tokens INTEGER NOT NULL DEFAULT 0 CHECK(tps_eligible_output_tokens>=0), -- 同时具备正生成耗时与输出 Token 的配对输出 Token 总和
+ tps_eligible_duration_ms INTEGER NOT NULL DEFAULT 0 CHECK(tps_eligible_duration_ms>=0), -- 与 tps_eligible_output_tokens 成对的生成耗时总和，单位毫秒
+ tps_pair_known_count INTEGER NOT NULL DEFAULT 0 CHECK(tps_pair_known_count>=0), -- 同时具备输出 Token 与正生成耗时的配对样本数
  metric_semantics_version INTEGER NOT NULL CHECK(metric_semantics_version>0), -- 统计含义与公式版本，正整数
  UNIQUE(grain,bucket_start,harness_id,model_key),
  CHECK(cache_eligible_read_tokens<=cache_eligible_input_tokens),
@@ -227,7 +230,8 @@ CREATE TABLE model_metrics (
  CHECK(cache_write_known_count<=usage_observed_count),
  CHECK(reasoning_known_count<=usage_observed_count),
  CHECK(tool_extra_known_count<=usage_observed_count),
- CHECK(cache_pair_known_count<=usage_observed_count)
+ CHECK(cache_pair_known_count<=usage_observed_count),
+ CHECK(tps_pair_known_count<=usage_observed_count)
 ) STRICT;
 CREATE INDEX idx_model_filter ON model_metrics(grain,harness_id,bucket_start,model_key) WHERE delete_at IS NULL;
 

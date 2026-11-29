@@ -611,7 +611,7 @@ impl CodexStrategy {
             }
             // A turn can contain many model requests; its ID is context, not request identity.
             let native = byte_native;
-            return Ok(DecodeOutcome::Emit(vec![emit_usage_fact(UsageFactArgs {
+            let mut fact = emit_usage_fact(UsageFactArgs {
                 secret: &self.identity_secret,
                 harness: HARNESS_ID,
                 scope: logical_scope,
@@ -630,7 +630,16 @@ impl CodexStrategy {
                 model_key: 0,
                 cache_read_tokens: cache,
                 reasoning_tokens: reasoning,
-            })]));
+            });
+            if let Some(dur) = u64_field(last_obj, "duration_ms")
+                .or_else(|| u64_field(info, "duration_ms"))
+                .or_else(|| u64_field(payload, "duration_ms"))
+                .or_else(|| u64_field(payload, "latency_ms"))
+                .filter(|d| *d > 0 && *d <= 3_600_000)
+            {
+                fact.payload_sections["activity"] = json!({ "duration_ms": dur });
+            }
+            return Ok(DecodeOutcome::Emit(vec![fact]));
         }
 
         if let Some(delta) = cumulative_emit {

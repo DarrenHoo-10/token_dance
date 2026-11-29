@@ -193,7 +193,8 @@ fn antigravity_collects_native_usage_once_even_when_transcript_is_rewritten() {
         run_source_once(
             &sink, &strategy, id, DEFAULT_READ_BUDGET, DEFAULT_LEASE_MS, &Consumer::ALL, None,
         ).unwrap();
-        assert_eq!(store.event_count().unwrap(), expected);
+        // 1 deduplicated session_started + `expected` model_usage_recorded facts.
+        assert_eq!(store.event_count().unwrap(), expected + 1);
     }
 
     let record = RawRecord {
@@ -205,7 +206,11 @@ fn antigravity_collects_native_usage_once_even_when_transcript_is_rewritten() {
     else {
         panic!("expected usage fact");
     };
-    assert_eq!(facts[0].payload_sections["usage"], json!({
+    let usage_fact = facts
+        .iter()
+        .find(|f| f.event_type == "model_usage_recorded")
+        .expect("usage fact");
+    assert_eq!(usage_fact.payload_sections["usage"], json!({
         "token_total": 41, "input_context_tokens": 34, "output_tokens": 7, "cache_read_tokens": 23
     }));
 }

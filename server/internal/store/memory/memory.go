@@ -110,6 +110,7 @@ type MemoryStore struct {
 	teamContributors         map[string]*domain.TeamUsageContributor // key team|user
 	teamDayMetrics           map[string][]domain.TeamAnalysisRow     // key teamID
 	teamPersonalDays         map[string][]domain.TeamAnalysisRow     // key userID; source for occupy/refresh overwrite
+	quotaSnapshots           map[string]*memoryQuotaSnapshot         // key installationID|harnessID
 }
 
 type communityAgentKey struct {
@@ -212,6 +213,7 @@ func (m *MemoryStore) Search() store.SearchStore           { return &memorySearc
 func (m *MemoryStore) Leaderboard() store.LeaderboardStore { return m }
 func (m *MemoryStore) Media() store.MediaStore             { return m }
 func (m *MemoryStore) Teams() store.TeamsStore             { return m }
+func (m *MemoryStore) Quotas() store.QuotaStore            { return m }
 
 // --- AuthStore Implementation ---
 
@@ -533,8 +535,11 @@ func (m *MemoryStore) ResolveSession(ctx context.Context, tokenHash [32]byte, no
 				return nil, nil, domain.ErrUnauthorized
 			}
 
-			cred, ok := m.userCredentials[s.UserID]
-			if !ok || cred.CredentialVersion != s.CredentialVersion {
+			credVer := uint32(1)
+			if cred, ok := m.userCredentials[s.UserID]; ok {
+				credVer = cred.CredentialVersion
+			}
+			if credVer != s.CredentialVersion {
 				return nil, nil, domain.ErrUnauthorized
 			}
 

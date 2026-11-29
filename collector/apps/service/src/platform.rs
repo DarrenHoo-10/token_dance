@@ -125,6 +125,18 @@ impl AppPaths {
         self.collector.join("collector.lock")
     }
 
+    pub fn owner_path(&self) -> PathBuf {
+        self.collector.join("collector-owner.json")
+    }
+
+    pub fn ipc_token_path(&self) -> PathBuf {
+        self.collector.join("ipc.token")
+    }
+
+    pub fn sidecar_session_path(&self) -> PathBuf {
+        self.collector.join("collector-session.json")
+    }
+
     pub fn installation_id_path(&self) -> PathBuf {
         self.collector.join("installation-id")
     }
@@ -173,6 +185,7 @@ pub fn protocol_identity() -> Result<ProtocolIdentity, String> {
     let os = match std::env::consts::OS {
         "macos" => OsType::Macos,
         "windows" => OsType::Windows,
+        "linux" => OsType::Linux,
         other => {
             return Err(format!(
                 "unsupported collector OS '{other}' for TokenDance protocol identity"

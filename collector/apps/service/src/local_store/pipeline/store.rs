@@ -99,6 +99,7 @@ impl PipelineStore {
         }
         schema::ensure_session_extents(&self.conn)?;
         schema::ensure_usage_identity_columns(&self.conn)?;
+        schema::ensure_tps_columns(&self.conn)?;
         schema::repair_workbuddy_models(&self.conn)?;
         // Match prior semantics: true when this call completed empty-DB init.
         Ok(!before && status.pipeline_ready && status.phase == super::rollout::RolloutPhase::Ready)

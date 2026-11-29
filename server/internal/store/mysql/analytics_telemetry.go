@@ -89,6 +89,27 @@ func cacheHitRateMetric(eligibleInput, eligibleRead, pairKnown, observed int64, 
 	return m
 }
 
+// outputTPSMetric computes weighted average output tokens/sec from paired
+// tps_eligible_output_tokens and tps_eligible_duration_ms columns.
+// Denominator 0 → value null; coverage always reflects pair/observed counts.
+func outputTPSMetric(eligibleOutput, eligibleDurationMs, pairKnown, observed int64, supported bool) domain.MetricDecimal {
+	cov := coverageFromCounts(pairKnown, observed)
+	known := pairKnown
+	obs := observed
+	m := domain.MetricDecimal{
+		Supported:     supported && pairKnown > 0 && eligibleDurationMs > 0,
+		KnownCount:    &known,
+		ObservedCount: &obs,
+		Coverage:      &cov,
+	}
+	if pairKnown > 0 && eligibleDurationMs > 0 {
+		tps := float64(eligibleOutput) / (float64(eligibleDurationMs) / 1000.0)
+		tpsStr := fmt.Sprintf("%.2f", tps)
+		m.Value = &tpsStr
+	}
+	return m
+}
+
 // scalarCostFromCurrencies fills the legacy single estimatedCost card.
 // Multiple currencies cannot be FX-merged: Amount/Currency stay null.
 func scalarCostFromCurrencies(costs []domain.MetricCost, pricedTotal, requestTotal, costRecords int) domain.MetricCost {

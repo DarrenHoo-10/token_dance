@@ -20,6 +20,7 @@ type Store interface {
 	CommunityStats() CommunityStatsStore
 	Media() MediaStore
 	Teams() TeamsStore
+	Quotas() QuotaStore
 }
 
 type RegistrationTxInput struct {
@@ -39,6 +40,9 @@ type AuthStore interface {
 	CompleteRegistrationTx(ctx context.Context, in RegistrationTxInput) (*domain.UserSession, error)
 	FindUserByEmailHash(ctx context.Context, emailLookupHash [32]byte) (*domain.User, *domain.UserPasswordCredential, error)
 	FindUserByID(ctx context.Context, userID string) (*domain.User, error)
+	FindUserByNexUserID(ctx context.Context, nexUserID string) (*domain.User, error)
+	BindNexUserID(ctx context.Context, userID, nexUserID string, now time.Time) error
+	CreateNexProvisionedUserTx(ctx context.Context, user domain.User, privacy domain.UserPrivacySettings, now time.Time) (*domain.User, error)
 	RecordLoginFailure(ctx context.Context, userID string, failedCount uint16, lockedUntil *time.Time, event domain.UserSecurityEvent) error
 	CreateSessionTx(ctx context.Context, session domain.UserSession, event domain.UserSecurityEvent) (*domain.UserSession, error)
 	ResolveSession(ctx context.Context, tokenHash [32]byte, now time.Time) (*domain.UserSession, *domain.User, error)
@@ -87,6 +91,20 @@ type AnalyticsStore interface {
 	GetFilterOptions(ctx context.Context, userID string) (*domain.FilterOptions, error)
 	// GetFilterOptionsInRange lists harnesses and models that actually occurred inside r.
 	GetFilterOptionsInRange(ctx context.Context, userID string, r domain.TimeRange) (*domain.FilterOptions, error)
+	// Extended filter/metric queries supporting installationId, paired TPS, enriched cache hit rate, stacked trends, and 24h distribution.
+	GetPersonalSummaryEx(ctx context.Context, userID string, r domain.TimeRange, filter domain.AnalyticsFilter) (*domain.PersonalSummary, error)
+	GetTokenTrendEx(ctx context.Context, userID string, r domain.TimeRange, mode string, filter domain.AnalyticsFilter) (*domain.TrendResponse, error)
+	GetAgentBreakdownEx(ctx context.Context, userID string, r domain.TimeRange, filter domain.AnalyticsFilter) (*domain.BreakdownResponse, error)
+	GetModelBreakdownEx(ctx context.Context, userID string, r domain.TimeRange, filter domain.AnalyticsFilter) (*domain.BreakdownResponse, error)
+	GetSkillRankingEx(ctx context.Context, userID string, r domain.TimeRange, filter domain.AnalyticsFilter) (*domain.SkillsResponse, error)
+	GetActivityCalendarEx(ctx context.Context, userID string, r domain.TimeRange, filter domain.AnalyticsFilter) (*domain.CalendarResponse, error)
+	GetHourlyDistribution(ctx context.Context, userID string, r domain.TimeRange, filter domain.AnalyticsFilter, tzOffsetMinutes int) (*domain.HourlyDistributionResponse, error)
+	GetFilterOptionsEx(ctx context.Context, userID string, r *domain.TimeRange) (*domain.FilterOptions, error)
+}
+
+type QuotaStore interface {
+	UpsertQuotaSnapshots(ctx context.Context, installationID string, items []domain.QuotaUploadItem, nowMs int64) ([]domain.QuotaSnapshot, error)
+	ListUserQuotas(ctx context.Context, userID string, installationID *string) ([]domain.DeviceQuotaGroup, error)
 }
 
 type DeviceStore interface {

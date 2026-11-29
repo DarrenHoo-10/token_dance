@@ -39,6 +39,7 @@ const (
 // User represents the users table
 type User struct {
 	UserID                 string                `json:"userId"`
+	NexUserID              *string               `json:"nexUserId,omitempty"`
 	AuthSubjectHash        [32]byte              `json:"-"`
 	EmailLookupHash        *[32]byte             `json:"-"`
 	EmailCiphertext        []byte                `json:"-"`
@@ -525,17 +526,29 @@ type PersonalSummaryMetrics struct {
 	// EstimatedCost is the single-currency scalar card. When multiple
 	// currencies exist without an FX rate, Amount/Currency are null and
 	// EstimatedCosts carries the per-currency breakdown.
-	EstimatedCost      MetricCost    `json:"estimatedCost"`
-	EstimatedCosts     []MetricCost  `json:"estimatedCosts,omitempty"`
-	TotalTokens        MetricBigInt  `json:"totalTokens"`
-	GeneratedCodeLines MetricBigInt  `json:"generatedCodeLines"`
-	TokensPerCodeLine  MetricDecimal `json:"tokensPerCodeLine"`
-	InputContextTokens MetricBigInt  `json:"inputContextTokens"`
-	OutputTokens       MetricBigInt  `json:"outputTokens"`
-	CacheHitRate       MetricDecimal `json:"cacheHitRate"`
-	ActiveDurationMs   MetricBigInt  `json:"activeDurationMs"`
-	MessageCount       MetricBigInt  `json:"messageCount"`
-	UserMessageCount   MetricBigInt  `json:"userMessageCount"`
+	EstimatedCost      MetricCost     `json:"estimatedCost"`
+	EstimatedCosts     []MetricCost   `json:"estimatedCosts,omitempty"`
+	TotalTokens        MetricBigInt   `json:"totalTokens"`
+	GeneratedCodeLines MetricBigInt   `json:"generatedCodeLines"`
+	TokensPerCodeLine  MetricDecimal  `json:"tokensPerCodeLine"`
+	InputContextTokens MetricBigInt   `json:"inputContextTokens"`
+	OutputTokens       MetricBigInt   `json:"outputTokens"`
+	CacheReadTokens    *MetricBigInt  `json:"cacheReadTokens,omitempty"`
+	CacheWriteTokens   *MetricBigInt  `json:"cacheWriteTokens,omitempty"`
+	ReasoningTokens    *MetricBigInt  `json:"reasoningTokens,omitempty"`
+	CacheHitRate       MetricDecimal  `json:"cacheHitRate"`
+	OutputTPS          *MetricDecimal `json:"outputTps,omitempty"`
+	ActiveDurationMs   MetricBigInt   `json:"activeDurationMs"`
+	MessageCount       MetricBigInt   `json:"messageCount"`
+	UserMessageCount   MetricBigInt   `json:"userMessageCount"`
+	SessionCount       *MetricBigInt  `json:"sessionCount,omitempty"`
+	ChildSessionCount  *MetricBigInt  `json:"childSessionCount,omitempty"`
+	ModelRequestCount  *MetricBigInt  `json:"modelRequestCount,omitempty"`
+	ToolCallCount      *MetricBigInt  `json:"toolCallCount,omitempty"`
+	SkillUseCount      *MetricBigInt  `json:"skillUseCount,omitempty"`
+	CodeAddedLines     *MetricBigInt  `json:"codeAddedLines,omitempty"`
+	CodeRemovedLines   *MetricBigInt  `json:"codeRemovedLines,omitempty"`
+	CodeFileTouchCount *MetricBigInt  `json:"codeFileTouchCount,omitempty"`
 }
 
 type PersonalSummaryRanking struct {
@@ -561,32 +574,46 @@ type PersonalSummary struct {
 }
 
 type TrendPoint struct {
-	Date             string  `json:"date"`
-	TokenTotal       *string `json:"tokenTotal,omitempty"`
-	InputTokens      *string `json:"inputTokens,omitempty"`
-	OutputTokens     *string `json:"outputTokens,omitempty"`
-	CacheReadTokens  *string `json:"cacheReadTokens,omitempty"`
-	CacheWriteTokens *string `json:"cacheWriteTokens,omitempty"`
-	ReasoningTokens  *string `json:"reasoningTokens,omitempty"`
+	Date             string            `json:"date"`
+	TokenTotal       *string           `json:"tokenTotal,omitempty"`
+	InputTokens      *string           `json:"inputTokens,omitempty"`
+	OutputTokens     *string           `json:"outputTokens,omitempty"`
+	CacheReadTokens  *string           `json:"cacheReadTokens,omitempty"`
+	CacheWriteTokens *string           `json:"cacheWriteTokens,omitempty"`
+	ReasoningTokens  *string           `json:"reasoningTokens,omitempty"`
+	CacheHitRate     *MetricDecimal    `json:"cacheHitRate,omitempty"`
+	OutputTPS        *MetricDecimal    `json:"outputTps,omitempty"`
+	Series           map[string]string `json:"series,omitempty"`
 }
 
 type TrendResponse struct {
 	Range              TimeRange    `json:"range"`
-	Mode               string       `json:"mode"` // total, structure
+	Mode               string       `json:"mode"` // total, structure, by_model, by_harness
 	AgentID            *string      `json:"agentId,omitempty"`
 	ProviderID         *string      `json:"providerId,omitempty"`
 	ModelID            *string      `json:"modelId,omitempty"`
-	Granularity        string       `json:"granularity"` // day, month
+	InstallationID     *string      `json:"installationId,omitempty"`
+	Granularity        string       `json:"granularity"` // hour, day, month
+	SeriesKeys         []string     `json:"seriesKeys,omitempty"`
 	Points             []TrendPoint `json:"points"`
 	DataWatermarkAt    *time.Time   `json:"dataWatermarkAt"`
 	AggregationVersion uint32       `json:"aggregationVersion"`
 }
 
 type BreakdownItem struct {
-	Key        string  `json:"key"`
-	Label      string  `json:"label"`
-	TokenTotal string  `json:"tokenTotal"`
-	Percentage float64 `json:"percentage"`
+	Key              string         `json:"key"`
+	Label            string         `json:"label"`
+	TokenTotal       string         `json:"tokenTotal"`
+	Percentage       float64        `json:"percentage"`
+	InputTokens      *string        `json:"inputTokens,omitempty"`
+	OutputTokens     *string        `json:"outputTokens,omitempty"`
+	CacheReadTokens  *string        `json:"cacheReadTokens,omitempty"`
+	CacheWriteTokens *string        `json:"cacheWriteTokens,omitempty"`
+	ReasoningTokens  *string        `json:"reasoningTokens,omitempty"`
+	RequestCount     *string        `json:"requestCount,omitempty"`
+	CacheHitRate     *MetricDecimal `json:"cacheHitRate,omitempty"`
+	OutputTPS        *MetricDecimal `json:"outputTps,omitempty"`
+	EstimatedCosts   []MetricCost   `json:"estimatedCosts,omitempty"`
 }
 
 type BreakdownResponse struct {
@@ -654,10 +681,18 @@ type ActivityResponse struct {
 	Range      TimeRange     `json:"range"`
 }
 
+type FilterDevice struct {
+	InstallationID string     `json:"installationId"`
+	DeviceName     *string    `json:"deviceName"`
+	OSType         string     `json:"osType"`
+	LastSeenAt     *time.Time `json:"lastSeenAt,omitempty"`
+}
+
 type FilterOptions struct {
-	Agents    []string `json:"agents"`
-	Providers []string `json:"providers"`
-	Models    []string `json:"models"`
+	Agents    []string       `json:"agents"`
+	Providers []string       `json:"providers"`
+	Models    []string       `json:"models"`
+	Devices   []FilterDevice `json:"devices,omitempty"`
 }
 
 // Leaderboard Snapshot & Entries

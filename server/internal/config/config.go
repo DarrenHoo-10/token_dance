@@ -129,6 +129,11 @@ type Config struct {
 	TeamsAnalysisEnabled   bool   `json:"teamsAnalysisEnabled"`
 	TeamsExportEnabled     bool   `json:"teamsExportEnabled"`
 	TeamsPublicBaseURL     string `json:"teamsPublicBaseUrl,omitempty"`
+
+	// NexAgent / nex_user unified integration settings.
+	NexInternalSecret     string `json:"-"`
+	NexInternalSecretFile string `json:"nexInternalSecretFile,omitempty"`
+	NexUserBaseURL        string `json:"nexUserBaseUrl,omitempty"`
 }
 
 func deriveDevKey(purpose string) []byte {
@@ -304,6 +309,7 @@ func LoadFromEnv() (*Config, error) {
 	setString("TOKENDANCE_SMTP_TLS_MODE", &cfg.SMTPTLSMode)
 	setString("TOKENDANCE_SMTP_EHLO_NAME", &cfg.SMTPEHLOName)
 	setString("TOKENDANCE_TEST_AUTH_CODE", &cfg.TestAuthCode)
+	setString("TOKENDANCE_NEX_USER_BASE_URL", &cfg.NexUserBaseURL)
 	if v := os.Getenv("TOKENDANCE_TRUSTED_PROXY_CIDRS"); v != "" {
 		for _, cidr := range strings.Split(v, ",") {
 			if cidr = strings.TrimSpace(cidr); cidr != "" {
@@ -348,6 +354,9 @@ func LoadFromEnv() (*Config, error) {
 		return nil, err
 	}
 	if cfg.SMTPPassword, cfg.SMTPPasswordFile, err = readSecretEnv("TOKENDANCE_SMTP_PASSWORD", "TOKENDANCE_SMTP_PASSWORD_FILE"); err != nil {
+		return nil, err
+	}
+	if cfg.NexInternalSecret, cfg.NexInternalSecretFile, err = readSecretEnv("TOKENDANCE_NEX_INTERNAL_SECRET", "TOKENDANCE_NEX_INTERNAL_SECRET_FILE"); err != nil {
 		return nil, err
 	}
 

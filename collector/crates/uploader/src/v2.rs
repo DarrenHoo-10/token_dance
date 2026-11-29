@@ -20,6 +20,7 @@ use crate::error::TransportError;
 use crate::signer::DeviceSigner;
 
 pub const TELEMETRY_EVENTS_PATH: &str = "/v2/telemetry/events";
+pub const TELEMETRY_QUOTAS_PATH: &str = "/v2/telemetry/quotas";
 pub const TELEMETRY_CAPABILITIES_PATH: &str = "/v2/telemetry/capabilities";
 
 /// Client-side upload batch caps (stricter than server defaults).
@@ -103,6 +104,64 @@ impl HttpTelemetryV2 {
 
     pub fn encode_request(request: &TelemetryEventsRequest) -> Result<Vec<u8>, TransportError> {
         serde_json::to_vec(request).map_err(|e| TransportError::Decode(e.to_string()))
+    }
+
+    /// Upload signed device quota snapshots to POST /v2/telemetry/quotas.
+    pub async fn upload_quotas(
+        &self,
+        auth: &V2UploadAuth,
+        body: &[u8],
+    ) -> Result<serde_json::Value, TransportError> {
+        if body.len() > DEFAULT_MAX_BATCH_BYTES as usize {
+            return Err(TransportError::Decode("INGEST_BODY_TOO_LARGE".into()));
+        }
+        let timestamp = OffsetDateTime::now_utc()
+            .format(&Rfc3339)
+            .map_err(|e| TransportError::Signing(e.to_string()))?;
+        let mut nonce_bytes = [0u8; 24];
+        OsRng.fill_bytes(&mut nonce_bytes);
+        let nonce = URL_SAFE_NO_PAD.encode(nonce_bytes);
+        let body_hash_hex = sha256_hex(body);
+        let binding = auth.binding_status_version.to_string();
+        let canonical = canonical_request_v2(
+            "POST",
+            TELEMETRY_QUOTAS_PATH,
+            &timestamp,
+            &nonce,
+            &body_hash_hex,
+            &self.installation_id,
+            &binding,
+        );
+        let signature = self
+            .signer
+            .sign(canonical.as_bytes())
+            .map_err(|e| TransportError::Signing(e.to_string()))?;
+        let device_auth = format!(
+            "Device {}:{}",
+            self.installation_id,
+            URL_SAFE_NO_PAD.encode(signature)
+        );
+        let url = format!(
+            "{}{}",
+            self.base_url.trim_end_matches('/'),
+            TELEMETRY_QUOTAS_PATH
+        );
+        let response = self
+            .client
+            .post(url)
+            .timeout(CLIENT_HTTP_TIMEOUT)
+            .header("content-type", "application/json")
+            .header("authorization", format!("Bearer {}", auth.session_bearer))
+            .header("x-device-authorization", device_auth)
+            .header("x-timestamp", timestamp)
+            .header("x-nonce", nonce)
+            .header("x-body-sha256", body_hash_hex)
+            .header("x-binding-status-version", binding)
+            .body(body.to_vec())
+            .send()
+            .await
+            .map_err(map_reqwest_error)?;
+        decode_json(response).await
     }
 }
 

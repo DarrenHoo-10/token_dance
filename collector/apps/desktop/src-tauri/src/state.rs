@@ -398,6 +398,9 @@ impl AppState {
     pub async fn production() -> Result<Self, String> {
         let paths = AppPaths::production()?;
         paths.ensure()?;
+        // If an embedded NexBot collector sidecar currently holds the shared
+        // collector lock, ask it to flush and yield cleanly before acquiring.
+        let _ = collector_service::ownership::request_yield_to_primary(&paths).await;
         let lock = InstanceLock::acquire(&paths)?;
         collector_service::platform::maybe_migrate_macos_home_dir(&paths)?;
         let key_provider: Arc<dyn KeyProvider> = if crate::local_test::enabled() {
@@ -416,6 +419,18 @@ impl AppState {
         )
         .await?;
         *state.instance_lock.lock().expect("instance lock") = Some(lock);
+        let (yield_tx, _yield_rx) = tokio::sync::watch::channel(false);
+        let installation_id = load_or_create_installation_id(&paths.collector)?;
+        if let Err(error) = collector_service::ownership::start_control_server(
+            &paths,
+            collector_service::ownership::CollectorOwner::Tokendance,
+            installation_id,
+            yield_tx,
+        )
+        .await
+        {
+            eprintln!("collector ownership control server unavailable: {error}");
+        }
         Ok(state)
     }
 
