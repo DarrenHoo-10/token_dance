@@ -189,8 +189,8 @@ func TestMigrationRunnerIntegration_CleanInstall(t *testing.T) {
 	// Verify all migrations recorded in schema_migrations
 	var count int
 	err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM schema_migrations").Scan(&count)
-	if err != nil || count != 20 {
-		t.Fatalf("expected 20 applied migrations, got %d (err: %v)", count, err)
+	if err != nil || count != 22 {
+		t.Fatalf("expected 22 applied migrations, got %d (err: %v)", count, err)
 	}
 
 	// Verify idempotency
