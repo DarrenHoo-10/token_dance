@@ -392,34 +392,42 @@ fn consume_bootstrap_file(
     Some(session)
 }
 
-fn load_or_create_sidecar_seed(paths: &AppPaths, create_if_missing: bool) -> Result<[u8; 32], String> {
+/// Loads the sidecar Ed25519 signing seed. Returns `(seed, minted_new_seed)`.
+///
+/// Prefers an existing 0600 `device-seed.bin` when present (avoiding macOS Keychain
+/// ACL collisions when standalone TokenDance Desktop previously created a Keychain
+/// item under a different code signature), then tries `OsKeyProvider::device_seed`.
+/// If the OS keyring is unavailable or ACL-denied, mints a 0600 `device-seed.bin`
+/// and returns `minted_new_seed = true` so the sidecar re-registers cleanly.
+fn load_or_create_sidecar_seed(
+    paths: &AppPaths,
+    create_if_missing: bool,
+) -> Result<([u8; 32], bool), String> {
+    let seed_path = paths.collector.join("device-seed.bin");
+    if seed_path.is_file() {
+        let bytes = fs::read(&seed_path).map_err(|e| e.to_string())?;
+        if bytes.len() == 32 {
+            let mut out = [0u8; 32];
+            out.copy_from_slice(&bytes);
+            return Ok((out, false));
+        }
+    }
     match OsKeyProvider::device_seed(create_if_missing).data_key() {
-        Ok(seed) => Ok(seed),
-        Err(KeyError::NotFound) if !create_if_missing => Err(
-            "device signing seed is missing; refusing to mint a replacement identity".into(),
-        ),
-        Err(_) => {
-            // Headless environments without an OS keyring (e.g. headless Linux servers)
-            // fall back to a 0600-protected seed file inside the private collector directory.
-            let seed_path = paths.collector.join("device-seed.bin");
-            if seed_path.is_file() {
-                let bytes = fs::read(&seed_path).map_err(|e| e.to_string())?;
-                if bytes.len() == 32 {
-                    let mut out = [0u8; 32];
-                    out.copy_from_slice(&bytes);
-                    return Ok(out);
-                }
-            }
-            if !create_if_missing {
-                return Err("device signing seed is missing".into());
-            }
+        Ok(seed) => Ok((seed, false)),
+        Err(err) => {
+            append_log(
+                &paths.collector,
+                &format!(
+                    "v3 sidecar keyring seed unavailable ({err}); minting fallback device-seed.bin"
+                ),
+            );
             let u1 = uuid::Uuid::new_v4();
             let u2 = uuid::Uuid::new_v4();
             let mut seed = [0u8; 32];
             seed[..16].copy_from_slice(u1.as_bytes());
             seed[16..].copy_from_slice(u2.as_bytes());
             platform::write_private_file(&seed_path, &seed)?;
-            Ok(seed)
+            Ok((seed, true))
         }
     }
 }
@@ -446,9 +454,10 @@ fn load_or_create_pipeline_identity_key(paths: &AppPaths) -> Result<Vec<u8>, Str
     Ok(key.to_vec())
 }
 
-/// Run the standalone v3 Event Pipeline + Quota Uploader sidecar with TokenDance/NexBot
-/// ownership coordination. Returns exit code `0` on normal shutdown or `75` (`YIELD_EXIT_CODE`)
-/// when a `nexbot` sidecar gracefully yields ownership to standalone TokenDance Desktop.
+/// Run the standalone v3 Event Pipeline + Quota Uploader sidecar with NexBot/TokenDance
+/// ownership coordination. NexBot is primary; returns exit code `0` on normal shutdown
+/// or `75` (`YIELD_EXIT_CODE`) when a secondary `tokendance` process gracefully yields
+/// ownership to NexBot.
 pub async fn run_v3_sidecar(config: SidecarConfig) -> Result<i32, String> {
     let paths = match &config.data_root {
         Some(root) => AppPaths::for_root(root.clone()),
@@ -456,30 +465,30 @@ pub async fn run_v3_sidecar(config: SidecarConfig) -> Result<i32, String> {
     };
     paths.ensure()?;
 
-    if config.owner == CollectorOwner::Nexbot && ownership::is_primary_active(&paths).await {
+    if config.owner == CollectorOwner::Tokendance && ownership::is_primary_active(&paths).await {
         append_log(
             &paths.collector,
-            "nexbot sidecar: standalone TokenDance primary active, yielding (exit 75)",
+            "tokendance sidecar: NexBot primary active, yielding (exit 75)",
         );
         return Ok(YIELD_EXIT_CODE);
     }
-    if config.owner == CollectorOwner::Tokendance {
+    if config.owner == CollectorOwner::Nexbot {
         let _ = ownership::request_yield_to_primary(&paths).await;
     }
 
     let lock = match InstanceLock::acquire(&paths) {
         Ok(lock) => lock,
-        Err(err) if config.owner == CollectorOwner::Nexbot => {
+        Err(err) if config.owner == CollectorOwner::Tokendance => {
             append_log(
                 &paths.collector,
-                &format!("nexbot sidecar: collector lock held ({err}), yielding (exit 75)"),
+                &format!("tokendance sidecar: collector lock held ({err}), yielding (exit 75)"),
             );
             return Ok(YIELD_EXIT_CODE);
         }
         Err(err) => return Err(err),
     };
 
-    let installation_id = load_or_create_installation_id(&paths.collector)?;
+    let mut installation_id = load_or_create_installation_id(&paths.collector)?;
     let (yield_tx, mut yield_rx) = tokio::sync::watch::channel(false);
     let (owner_record, control_handle) = ownership::start_control_server(
         &paths,
@@ -562,7 +571,8 @@ pub async fn run_v3_sidecar(config: SidecarConfig) -> Result<i32, String> {
     }
 
     let create_seed = !paths.device_registered_path().exists();
-    let seed = load_or_create_sidecar_seed(&paths, create_seed)?;
+    let (seed, minted_new_seed) = load_or_create_sidecar_seed(&paths, create_seed)?;
+    let mut force_register = minted_new_seed;
     let signer: Arc<dyn DeviceSigner> = Arc::new(InMemoryDeviceSigner::from_seed(seed));
     let http_client = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
@@ -570,13 +580,14 @@ pub async fn run_v3_sidecar(config: SidecarConfig) -> Result<i32, String> {
         .build()
         .map_err(|e| e.to_string())?;
 
-    let mut upload_consumer: Option<(String, Arc<HttpTelemetryV2>, UploadConsumer)> = None;
+    let mut upload_consumer: Option<(String, String, Arc<HttpTelemetryV2>, UploadConsumer)> = None;
     let mut binding_generation: u64 = 1;
+    let mut logged_empty_quotas = false;
 
     let mut tick_interval = tokio::time::interval(Duration::from_secs(5));
     let quota_secs = config.quota_interval_secs.max(30);
     let mut quota_interval = tokio::time::interval_at(
-        tokio::time::Instant::now() + Duration::from_secs(10),
+        tokio::time::Instant::now() + Duration::from_secs(8),
         Duration::from_secs(quota_secs),
     );
     let mut exit_code: i32 = 0;
@@ -631,7 +642,8 @@ pub async fn run_v3_sidecar(config: SidecarConfig) -> Result<i32, String> {
                         .trim_end_matches('/')
                         .to_string();
 
-                    let needs_register = !paths.device_registered_path().exists()
+                    let needs_register = force_register
+                        || !paths.device_registered_path().exists()
                         || sess.registered_installation_id.as_deref() != Some(installation_id.as_str());
                     if needs_register {
                         let reg_token = sess
@@ -651,11 +663,26 @@ pub async fn run_v3_sidecar(config: SidecarConfig) -> Result<i32, String> {
                                 )
                                 .await
                             {
-                                Ok(_) => {
+                                Ok(registered) => {
+                                    let server_id = registered.registration.installation_id;
+                                    if !server_id.is_empty() && server_id != installation_id {
+                                        let _ = platform::write_private_file(
+                                            &paths.installation_id_path(),
+                                            &server_id,
+                                        );
+                                        installation_id = server_id;
+                                        ownership::update_owner_installation_id(
+                                            &paths,
+                                            owner_record.pid,
+                                            &installation_id,
+                                        );
+                                        upload_consumer = None;
+                                    }
                                     let _ = platform::write_private_file(
                                         &paths.device_registered_path(),
                                         b"1",
                                     );
+                                    force_register = false;
                                     sess.registered_installation_id = Some(installation_id.clone());
                                     sess.device_grant_token = None;
                                     let _ = save_sidecar_session(&paths, sess);
@@ -676,7 +703,7 @@ pub async fn run_v3_sidecar(config: SidecarConfig) -> Result<i32, String> {
 
                     if upload_consumer
                         .as_ref()
-                        .is_none_or(|(base, _, _)| base != &api_base)
+                        .is_none_or(|(base, inst, _, _)| base != &api_base || inst != &installation_id)
                     {
                         let http_v2 = Arc::new(HttpTelemetryV2::new(
                             api_base.clone(),
@@ -686,10 +713,10 @@ pub async fn run_v3_sidecar(config: SidecarConfig) -> Result<i32, String> {
                         ));
                         let transport: Arc<dyn TelemetryV2Transport> = Arc::clone(&http_v2) as _;
                         let consumer = UploadConsumer::new(Arc::clone(&writer), transport);
-                        upload_consumer = Some((api_base, http_v2, consumer));
+                        upload_consumer = Some((api_base, installation_id.clone(), http_v2, consumer));
                     }
 
-                    if let Some((_, _, consumer)) = upload_consumer.as_mut() {
+                    if let Some((_, _, _, consumer)) = upload_consumer.as_mut() {
                         let creds = UploadCredentials {
                             session_bearer: sess.session_bearer.clone(),
                             binding_status_version: sess.binding_status_version.max(1),
@@ -702,24 +729,36 @@ pub async fn run_v3_sidecar(config: SidecarConfig) -> Result<i32, String> {
                 }
             }
             _ = quota_interval.tick() => {
-                if let (Some(sess), Some((_, http_v2, _))) = (session.as_ref(), upload_consumer.as_ref()) {
+                if let (Some(sess), Some((_, _, http_v2, _))) = (session.as_ref(), upload_consumer.as_ref()) {
                     let snapshots = quotas::collect_quotas_snapshot().await;
-                    if !snapshots.is_empty() {
-                        if let Ok(body) = quotas::build_quota_upload_body(&snapshots) {
-                            let auth = V2UploadAuth {
-                                session_bearer: sess.session_bearer.clone(),
-                                binding_status_version: sess.binding_status_version.max(1),
-                            };
-                            match http_v2.upload_quotas(&auth, &body).await {
-                                Ok(_) => append_log(
-                                    &paths.collector,
-                                    &format!("v3 quotas uploaded count={}", snapshots.len()),
-                                ),
-                                Err(err) => append_log(
-                                    &paths.collector,
-                                    &format!("v3 quotas upload skipped: {err}"),
-                                ),
+                    if snapshots.is_empty() {
+                        if !logged_empty_quotas {
+                            logged_empty_quotas = true;
+                            append_log(&paths.collector, "v3 quotas upload skipped: no local quota snapshots");
+                        }
+                    } else {
+                        logged_empty_quotas = false;
+                        match quotas::build_quota_upload_body(&snapshots) {
+                            Ok(body) => {
+                                let auth = V2UploadAuth {
+                                    session_bearer: sess.session_bearer.clone(),
+                                    binding_status_version: sess.binding_status_version.max(1),
+                                };
+                                match http_v2.upload_quotas(&auth, &body).await {
+                                    Ok(_) => append_log(
+                                        &paths.collector,
+                                        &format!("v3 quotas uploaded count={}", snapshots.len()),
+                                    ),
+                                    Err(err) => append_log(
+                                        &paths.collector,
+                                        &format!("v3 quotas upload skipped: {err}"),
+                                    ),
+                                }
                             }
+                            Err(err) => append_log(
+                                &paths.collector,
+                                &format!("v3 quotas encode error: {err}"),
+                            ),
                         }
                     }
                 }
@@ -730,7 +769,7 @@ pub async fn run_v3_sidecar(config: SidecarConfig) -> Result<i32, String> {
     stop_flag.store(true, Ordering::Release);
     runtime.work_available.notify_waiters();
     runtime.metrics_available.notify_waiters();
-    if let Some((_, _, mut consumer)) = upload_consumer {
+    if let Some((_, _, _, mut consumer)) = upload_consumer {
         let _ = tokio::time::timeout(Duration::from_secs(2), consumer.finish_in_flight()).await;
     }
     for handle in worker_handles {

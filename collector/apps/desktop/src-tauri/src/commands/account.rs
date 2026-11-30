@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use uploader::{
     DeviceSigner, HttpTelemetryV2, HttpTransport, InMemoryDeviceSigner, TelemetryV2Transport,
+    V2UploadAuth,
 };
 use wal_spool::{KeyProvider, OsKeyProvider};
 
@@ -55,6 +56,7 @@ struct Connection {
     upload_consumer: Option<UploadConsumer>,
     binding_status_version: u64,
     binding_generation: u64,
+    last_quota_upload: Option<Instant>,
     retry_at: Option<Instant>,
     failures: u32,
     blocked: bool,
@@ -113,6 +115,7 @@ impl Connection {
             upload_consumer: None,
             binding_status_version: 1,
             binding_generation: 0,
+            last_quota_upload: None,
             retry_at: None,
             failures: 0,
             blocked: false,
@@ -265,6 +268,7 @@ impl Connection {
         &mut self,
         signer: Arc<dyn DeviceSigner>,
         user_id: &str,
+        control_dir: &std::path::Path,
     ) -> Result<(), String> {
         let grant = self
             .request(Method::POST, "/api/v1/me/device-grants", Some(json!({})))
@@ -325,6 +329,10 @@ impl Connection {
             .as_str()
             .filter(|id| id.starts_with("ins_"))
             .ok_or("INVALID_RESPONSE")?;
+        let _ = collector_service::platform::write_private_file(
+            &control_dir.join("installation-id"),
+            installation,
+        );
         self.binding_status_version = value
             .get("statusVersion")
             .and_then(|v| v.as_u64())
@@ -373,6 +381,9 @@ impl Connection {
             // P8 rollback: pause upload without reopening legacy snapshot routes.
             return Ok("PIPELINE_PAUSED");
         }
+        if app.is_yielded_to_primary() {
+            return Ok("PAUSED");
+        }
         let status = app.get_daemon_status().await;
         if status.global_paused {
             return Ok("PAUSED");
@@ -389,6 +400,7 @@ impl Connection {
             self.register_sync_device(
                 Arc::new(InMemoryDeviceSigner::from_seed(seed)),
                 &user.user_id,
+                &app.control_dir_path(),
             )
             .await?;
             collector_service::platform::write_private_file(
@@ -421,6 +433,37 @@ impl Connection {
             .await?;
         if report.auth_blocked {
             return Err("DEVICE_UNAVAILABLE".into());
+        }
+        if self
+            .last_quota_upload
+            .is_none_or(|last| last.elapsed() >= Duration::from_secs(300))
+        {
+            if let Some(http_v2) = self.telemetry_v2.as_ref() {
+                let snapshots = collector_service::quotas::collect_quotas_snapshot().await;
+                if !snapshots.is_empty() {
+                    if let Ok(body) = collector_service::quotas::build_quota_upload_body(&snapshots) {
+                        let auth = V2UploadAuth {
+                            session_bearer: creds.session_bearer.clone(),
+                            binding_status_version: self.binding_status_version.max(1),
+                        };
+                        match http_v2.upload_quotas(&auth, &body).await {
+                            Ok(_) => {
+                                self.last_quota_upload = Some(Instant::now());
+                                collector_service::runtime::append_log(
+                                    &app.control_dir_path(),
+                                    &format!("desktop quotas uploaded count={}", snapshots.len()),
+                                );
+                            }
+                            Err(err) => {
+                                collector_service::runtime::append_log(
+                                    &app.control_dir_path(),
+                                    &format!("desktop quotas upload skipped: {err}"),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
         }
         Ok(if report.pending == 0 {
             "SYNCED"

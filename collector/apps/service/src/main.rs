@@ -13,10 +13,7 @@ fn parse_args() -> Result<(bool, SidecarConfig), String> {
         .map(CollectorOwner::parse)
         .transpose()?
         .unwrap_or(CollectorOwner::Tokendance);
-    let mut api_base = std::env::var("TOKENDANCE_API_BASE_URL")
-        .or_else(|_| std::env::var("TOKENSHOW_API_BASE_URL"))
-        .ok()
-        .filter(|s| !s.trim().is_empty());
+    let mut api_base: Option<String> = None;
     let mut bootstrap_file: Option<PathBuf> = std::env::var("TOKENDANCE_BOOTSTRAP_FILE")
         .ok()
         .filter(|s| !s.trim().is_empty())
@@ -65,6 +62,13 @@ fn parse_args() -> Result<(bool, SidecarConfig), String> {
         } else {
             return Err(format!("unknown argument: {arg}"));
         }
+    }
+
+    if api_base.is_none() && owner == CollectorOwner::Tokendance {
+        api_base = std::env::var("TOKENDANCE_API_BASE_URL")
+            .or_else(|_| std::env::var("TOKENSHOW_API_BASE_URL"))
+            .ok()
+            .filter(|s| !s.trim().is_empty());
     }
 
     Ok((

@@ -9,7 +9,7 @@ use flate2::write::GzEncoder;
 use flate2::Compression;
 use protocol::{
     Architecture, EventEnvelope, InstallationRegisterResponse, OsType, RejectedEvent,
-    RejectedEventErrorCode, UploadAck, UploadBatch,
+    RejectedEventErrorCode, UploadAck, UploadBatch, UploadPolicy,
 };
 use rand::rngs::OsRng;
 use rand::RngCore;
@@ -655,16 +655,17 @@ impl RegistrationClient {
         os_type: OsType,
         architecture: Architecture,
         collector_version: impl Into<String>,
-        installation_id: Option<String>,
+        _installation_id: Option<String>,
     ) -> Result<RegisteredCollector, TransportError> {
         let public_key = signer
             .public_key()
             .map_err(|err| TransportError::Signing(err.to_string()))?;
+        let public_key_hex: String = public_key.iter().map(|b| format!("{b:02x}")).collect();
         let mut request = serde_json::Map::new();
-        request.insert(
-            "devicePublicKey".into(),
-            Value::String(URL_SAFE_NO_PAD.encode(public_key)),
-        );
+        request.insert("publicKey".into(), Value::String(public_key_hex));
+        if let Some(device_name) = default_device_name() {
+            request.insert("deviceName".into(), Value::String(device_name));
+        }
         request.insert(
             "osType".into(),
             serde_json::to_value(os_type).map_err(|err| TransportError::Decode(err.to_string()))?,
@@ -678,9 +679,6 @@ impl RegistrationClient {
             "collectorVersion".into(),
             Value::String(collector_version.into()),
         );
-        if let Some(installation_id) = installation_id {
-            request.insert("installationId".into(), Value::String(installation_id));
-        }
         let response = self
             .client
             .post(format!(
@@ -693,7 +691,8 @@ impl RegistrationClient {
             .send()
             .await
             .map_err(map_reqwest_error)?;
-        let registration: InstallationRegisterResponse = decode_response(response).await?;
+        let raw: WireRegisterResponse = decode_response(response).await?;
+        let registration = raw.into_protocol()?;
         let transport = HttpTransport::new(
             self.base_url,
             self.client,
@@ -705,6 +704,70 @@ impl RegistrationClient {
             transport,
         })
     }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireUploadPolicy {
+    #[serde(default)]
+    max_batch_events: Option<u32>,
+    #[serde(default)]
+    max_batch_bytes: Option<u32>,
+    #[serde(default)]
+    flush_interval_seconds: Option<u32>,
+    #[serde(default)]
+    min_interval_sec: Option<u32>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireRegisterResponse {
+    installation_id: String,
+    #[serde(default)]
+    policy: Option<WireUploadPolicy>,
+    #[serde(default)]
+    upload_policy: Option<WireUploadPolicy>,
+}
+
+impl WireRegisterResponse {
+    fn into_protocol(self) -> Result<InstallationRegisterResponse, TransportError> {
+        let id = self.installation_id.trim().to_string();
+        if id.is_empty() {
+            return Err(TransportError::Decode(
+                "missing installationId in register response".into(),
+            ));
+        }
+        let wire_policy = self.policy.or(self.upload_policy);
+        let policy = UploadPolicy {
+            max_batch_events: wire_policy
+                .as_ref()
+                .and_then(|p| p.max_batch_events)
+                .unwrap_or(1000),
+            max_batch_bytes: wire_policy
+                .as_ref()
+                .and_then(|p| p.max_batch_bytes)
+                .unwrap_or(512 * 1024),
+            flush_interval_seconds: wire_policy
+                .as_ref()
+                .and_then(|p| p.flush_interval_seconds.or(p.min_interval_sec))
+                .unwrap_or(10),
+        };
+        Ok(InstallationRegisterResponse {
+            installation_id: id,
+            policy,
+        })
+    }
+}
+
+fn default_device_name() -> Option<String> {
+    let raw = std::env::var("COMPUTERNAME")
+        .ok()
+        .or_else(|| std::env::var("HOSTNAME").ok())?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(trimmed.chars().take(64).collect())
 }
 
 async fn decode_response<T: serde::de::DeserializeOwned>(

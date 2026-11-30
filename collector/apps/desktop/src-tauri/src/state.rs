@@ -5,6 +5,7 @@ use std::collections::HashMap;
 mod review3_state_probes;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Instant;
 
@@ -392,16 +393,27 @@ pub struct AppState {
     rebuilding: Arc<StdMutex<bool>>,
     logs_dir: Arc<PathBuf>,
     instance_lock: Arc<StdMutex<Option<InstanceLock>>>,
+    yielded_to_primary: Arc<AtomicBool>,
 }
 
 impl AppState {
     pub async fn production() -> Result<Self, String> {
         let paths = AppPaths::production()?;
         paths.ensure()?;
-        // If an embedded NexBot collector sidecar currently holds the shared
-        // collector lock, ask it to flush and yield cleanly before acquiring.
-        let _ = collector_service::ownership::request_yield_to_primary(&paths).await;
-        let lock = InstanceLock::acquire(&paths)?;
+        // NexBot has higher priority than standalone TokenDance Desktop.
+        // If NexBot's collector sidecar is already active, run Desktop in passive
+        // mode without stealing `collector.lock` or preempting NexBot.
+        let nexbot_primary = collector_service::ownership::is_primary_active(&paths).await;
+        let lock = if nexbot_primary {
+            None
+        } else {
+            match InstanceLock::acquire(&paths) {
+                Ok(lock) => Some(lock),
+                Err(_) if collector_service::ownership::is_primary_active(&paths).await => None,
+                Err(err) => return Err(err),
+            }
+        };
+        let yielded_initially = lock.is_none();
         collector_service::platform::maybe_migrate_macos_home_dir(&paths)?;
         let key_provider: Arc<dyn KeyProvider> = if crate::local_test::enabled() {
             Arc::new(InjectedKeyProvider::new(crate::local_test::data_key(
@@ -418,18 +430,50 @@ impl AppState {
             false,
         )
         .await?;
-        *state.instance_lock.lock().expect("instance lock") = Some(lock);
-        let (yield_tx, _yield_rx) = tokio::sync::watch::channel(false);
-        let installation_id = load_or_create_installation_id(&paths.collector)?;
-        if let Err(error) = collector_service::ownership::start_control_server(
-            &paths,
-            collector_service::ownership::CollectorOwner::Tokendance,
-            installation_id,
-            yield_tx,
-        )
-        .await
-        {
-            eprintln!("collector ownership control server unavailable: {error}");
+        state
+            .yielded_to_primary
+            .store(yielded_initially, Ordering::Release);
+        *state.instance_lock.lock().expect("instance lock") = lock;
+        if !yielded_initially {
+            let (yield_tx, mut yield_rx) = tokio::sync::watch::channel(false);
+            let installation_id = load_or_create_installation_id(&paths.collector)?;
+            match collector_service::ownership::start_control_server(
+                &paths,
+                collector_service::ownership::CollectorOwner::Tokendance,
+                installation_id,
+                yield_tx,
+            )
+            .await
+            {
+                Ok((record, control_handle)) => {
+                    let yield_flag = Arc::clone(&state.yielded_to_primary);
+                    let lock_slot = Arc::clone(&state.instance_lock);
+                    let paths_clone = paths.clone();
+                    tokio::spawn(async move {
+                        if yield_rx.changed().await.is_ok() && *yield_rx.borrow() {
+                            yield_flag.store(true, Ordering::Release);
+                            *lock_slot.lock().expect("instance lock") = None;
+                            collector_service::ownership::clear_owner_record_if_pid(
+                                &paths_clone,
+                                record.pid,
+                            );
+                            control_handle.abort();
+                            collector_service::runtime::append_log(
+                                &paths_clone.collector,
+                                "tokendance desktop yielded collector ownership to NexBot primary",
+                            );
+                        }
+                    });
+                }
+                Err(error) => {
+                    eprintln!("collector ownership control server unavailable: {error}");
+                }
+            }
+        } else {
+            collector_service::runtime::append_log(
+                &paths.collector,
+                "tokendance desktop started in passive mode (NexBot primary active)",
+            );
         }
         Ok(state)
     }
@@ -576,6 +620,7 @@ impl AppState {
             rebuilding: Arc::new(StdMutex::new(false)),
             logs_dir: Arc::new(logs),
             instance_lock: Arc::new(StdMutex::new(None)),
+            yielded_to_primary: Arc::new(AtomicBool::new(false)),
         };
         state.apply_saved_agent_controls().await?;
         state.persist_control().await?;
@@ -611,6 +656,10 @@ impl AppState {
 
     pub fn is_shutting_down(&self) -> bool {
         *self.shutting_down.lock().expect("shutdown lock")
+    }
+
+    pub fn is_yielded_to_primary(&self) -> bool {
+        self.yielded_to_primary.load(Ordering::Acquire)
     }
 
     pub async fn retry_runtime_init(&self) -> Result<(), String> {

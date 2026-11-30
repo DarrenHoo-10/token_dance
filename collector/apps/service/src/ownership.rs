@@ -1,14 +1,16 @@
-//! Collector ownership coordination between standalone TokenDance Desktop (primary)
-//! and an embedded NexBot collector sidecar (secondary).
+//! Collector ownership coordination between embedded NexBot collector sidecar
+//! (primary) and standalone TokenDance Desktop (secondary).
 //!
 //! Coexistence invariant:
 //! - Both processes use the exact same data directory (`AppPaths::production()`),
 //!   `installation-id`, and `event-pipeline-v3.sqlite3`.
 //! - Only one process may hold `collector.lock` at any time.
-//! - When TokenDance Desktop starts while a NexBot sidecar holds the lock, Desktop
-//!   sends an authenticated `POST /control/yield` to the sidecar's loopback control
-//!   port. The sidecar flushes in-flight state, releases `collector.lock`, and exits
-//!   with [`YIELD_EXIT_CODE`] (75) so NexBot knows not to respawn it while Desktop runs.
+//! - NexBot has higher priority than standalone TokenDance Desktop: when NexBot's
+//!   collector sidecar starts while standalone TokenDance Desktop holds the lock,
+//!   NexBot sends an authenticated `POST /control/yield` to TokenDance's loopback
+//!   control port so TokenDance flushes, releases `collector.lock`, and yields.
+//!   When TokenDance starts while NexBot is already active, TokenDance yields and
+//!   does not preempt NexBot.
 
 use std::fs;
 use std::time::{Duration, Instant};
@@ -22,9 +24,8 @@ use uuid::Uuid;
 
 use crate::platform::{self, AppPaths};
 
-/// Exit code emitted by a secondary (`nexbot`) sidecar when it gracefully yields to
-/// standalone TokenDance Desktop. Supervisors treat this exit code as a clean pause
-/// rather than a crash.
+/// Exit code emitted by a secondary (`tokendance`) collector process when it
+/// gracefully yields to the primary (`nexbot`) collector.
 pub const YIELD_EXIT_CODE: i32 = 75;
 
 const MAX_HTTP_REQUEST_BYTES: usize = 8 * 1024;
@@ -75,6 +76,17 @@ pub fn clear_owner_record_if_pid(paths: &AppPaths, pid: u32) {
     if let Some(record) = read_owner_record(paths) {
         if record.pid == pid {
             let _ = fs::remove_file(paths.owner_path());
+        }
+    }
+}
+
+pub fn update_owner_installation_id(paths: &AppPaths, pid: u32, installation_id: &str) {
+    if let Some(mut record) = read_owner_record(paths) {
+        if record.pid == pid {
+            record.installation_id = Some(installation_id.to_string());
+            if let Ok(encoded) = serde_json::to_vec_pretty(&record) {
+                let _ = platform::write_private_file(&paths.owner_path(), &encoded);
+            }
         }
     }
 }
@@ -182,7 +194,7 @@ pub async fn start_control_server(
                             .is_some_and(|got| constant_time_eq(got.as_bytes(), expected_token.as_bytes()));
                         if !authorized {
                             ("401 Unauthorized", r#"{"error":"unauthorized"}"#.to_string())
-                        } else if owner == CollectorOwner::Tokendance {
+                        } else if owner == CollectorOwner::Nexbot {
                             (
                                 "409 Conflict",
                                 r#"{"yielding":false,"reason":"primary_owner"}"#.to_string(),
@@ -208,13 +220,13 @@ pub async fn start_control_server(
     Ok((record, handle))
 }
 
-/// Returns true if standalone TokenDance Desktop currently owns the collector
-/// directory and responds healthily on its loopback control port.
+/// Returns true if the primary NexBot collector sidecar currently owns the
+/// collector directory and responds healthily on its loopback control port.
 pub async fn is_primary_active(paths: &AppPaths) -> bool {
     let Some(record) = read_owner_record(paths) else {
         return false;
     };
-    if record.owner != CollectorOwner::Tokendance || record.control_port == 0 {
+    if record.owner != CollectorOwner::Nexbot || record.control_port == 0 {
         return false;
     }
     let Ok(client) = reqwest::Client::builder()
@@ -234,17 +246,17 @@ pub async fn is_primary_active(paths: &AppPaths) -> bool {
     let Ok(body) = resp.json::<serde_json::Value>().await else {
         return false;
     };
-    body.get("owner").and_then(|v| v.as_str()) == Some("tokendance")
+    body.get("owner").and_then(|v| v.as_str()) == Some("nexbot")
 }
 
-/// Called by standalone TokenDance Desktop before acquiring `InstanceLock`.
-/// If a `nexbot` sidecar currently holds the lock, requests a graceful yield
-/// and waits up to 3 seconds for it to release ownership.
+/// Called by the primary NexBot collector sidecar before acquiring `InstanceLock`.
+/// If standalone TokenDance Desktop currently holds the lock, requests a graceful
+/// yield and waits up to 3 seconds for it to release ownership.
 pub async fn request_yield_to_primary(paths: &AppPaths) -> bool {
     let Some(record) = read_owner_record(paths) else {
         return false;
     };
-    if record.owner != CollectorOwner::Nexbot || record.control_port == 0 {
+    if record.owner != CollectorOwner::Tokendance || record.control_port == 0 {
         return false;
     }
     let Ok(token) = fs::read_to_string(paths.ipc_token_path()) else {
@@ -290,7 +302,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn nexbot_sidecar_yields_to_tokendance_primary_with_valid_token() {
+    async fn tokendance_yields_to_nexbot_primary_with_valid_token() {
         let dir = tempfile::tempdir().unwrap();
         let paths = AppPaths::for_root(dir.path().to_path_buf());
         paths.ensure().unwrap();
@@ -298,13 +310,13 @@ mod tests {
         let (tx, mut rx) = watch::channel(false);
         let (record, handle) = start_control_server(
             &paths,
-            CollectorOwner::Nexbot,
+            CollectorOwner::Tokendance,
             "ins_test_yield".into(),
             tx,
         )
         .await
         .unwrap();
-        assert_eq!(record.owner, CollectorOwner::Nexbot);
+        assert_eq!(record.owner, CollectorOwner::Tokendance);
         assert!(record.control_port > 0);
         assert!(!is_primary_active(&paths).await);
 
@@ -319,7 +331,7 @@ mod tests {
         assert_eq!(bad.status().as_u16(), 401);
         assert!(!*rx.borrow());
 
-        // Simulate sidecar clearing owner file once yield signal fires.
+        // Simulate TokenDance clearing owner file once yield signal fires.
         let paths_clone = paths.clone();
         let watcher = tokio::spawn(async move {
             rx.changed().await.unwrap();
@@ -335,7 +347,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tokendance_primary_reports_active_and_refuses_yield() {
+    async fn nexbot_primary_reports_active_and_refuses_yield() {
         let dir = tempfile::tempdir().unwrap();
         let paths = AppPaths::for_root(dir.path().to_path_buf());
         paths.ensure().unwrap();
@@ -343,7 +355,7 @@ mod tests {
         let (tx, rx) = watch::channel(false);
         let (record, handle) = start_control_server(
             &paths,
-            CollectorOwner::Tokendance,
+            CollectorOwner::Nexbot,
             "ins_primary".into(),
             tx,
         )

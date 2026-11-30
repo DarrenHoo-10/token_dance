@@ -49,13 +49,119 @@ pub struct AgentQuotaSnapshot {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct QuotaUploadPayload<'a> {
-    quotas: &'a [AgentQuotaSnapshot],
+struct WireQuotaWindow<'a> {
+    window_key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provider: Option<&'a str>,
+    window_minutes: u64,
+    used_percent: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resets_at: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WireQuotaUploadItem<'a> {
+    harness_id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plan_name: Option<&'a str>,
+    status: &'a str,
+    observed_at: i64,
+    windows: Vec<WireQuotaWindow<'a>>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WireQuotaUploadRequest<'a> {
+    protocol_version: u32,
+    request_id: String,
+    quotas: Vec<WireQuotaUploadItem<'a>>,
+}
+
+fn normalize_timestamp_ms(ts: i64) -> i64 {
+    if ts > 0 && ts < 100_000_000_000 {
+        ts.saturating_mul(1000)
+    } else {
+        ts
+    }
+}
+
+fn provider_slug(provider: &str) -> String {
+    provider
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>()
+        .trim_matches('_')
+        .to_string()
 }
 
 pub fn build_quota_upload_body(snapshots: &[AgentQuotaSnapshot]) -> Result<Vec<u8>, String> {
-    serde_json::to_vec(&QuotaUploadPayload { quotas: snapshots })
-        .map_err(|e| format!("encode quota payload: {e}"))
+    let now_ms = Utc::now().timestamp_millis();
+    let quotas = snapshots
+        .iter()
+        .map(|snap| {
+            let observed_at = DateTime::parse_from_rfc3339(&snap.observed_at)
+                .map(|dt| dt.timestamp_millis())
+                .unwrap_or(now_ms);
+            let distinct_providers = snap
+                .windows
+                .iter()
+                .filter_map(|w| w.provider.as_deref())
+                .collect::<std::collections::HashSet<_>>()
+                .len();
+            let multi_provider = distinct_providers > 1;
+            let windows = snap
+                .windows
+                .iter()
+                .map(|w| {
+                    let base = w
+                        .label
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| format!("{}m", w.window_minutes));
+                    let window_key = if multi_provider {
+                        if let Some(prov) = w.provider.as_deref().filter(|s| !s.is_empty()) {
+                            format!("{}:{base}", provider_slug(prov))
+                        } else {
+                            base
+                        }
+                    } else {
+                        base
+                    };
+                    WireQuotaWindow {
+                        window_key,
+                        label: w.label.as_deref(),
+                        provider: w.provider.as_deref(),
+                        window_minutes: w.window_minutes,
+                        used_percent: w.used_percent,
+                        resets_at: w.resets_at.map(normalize_timestamp_ms),
+                    }
+                })
+                .collect();
+            WireQuotaUploadItem {
+                harness_id: &snap.harness_id,
+                plan_name: snap.plan.as_deref(),
+                status: &snap.status,
+                observed_at,
+                windows,
+            }
+        })
+        .collect();
+    serde_json::to_vec(&WireQuotaUploadRequest {
+        protocol_version: 2,
+        request_id: uuid::Uuid::new_v4().to_string(),
+        quotas,
+    })
+    .map_err(|e| format!("encode quota payload: {e}"))
 }
 
 fn user_home() -> Option<PathBuf> {
@@ -826,8 +932,15 @@ mod tests {
 
         let body = build_quota_upload_body(&[snap]).unwrap();
         let parsed: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(parsed["protocolVersion"], 2);
+        assert!(parsed["requestId"].as_str().is_some_and(|s| !s.is_empty()));
         assert_eq!(parsed["quotas"][0]["harnessId"], "codex");
+        assert_eq!(parsed["quotas"][0]["planName"], "pro");
+        assert!(parsed["quotas"][0].get("plan").is_none());
+        assert_eq!(parsed["quotas"][0]["observedAt"], 1_795_867_200_000i64);
+        assert_eq!(parsed["quotas"][0]["windows"][0]["windowKey"], "five_hour");
         assert_eq!(parsed["quotas"][0]["windows"][0]["usedPercent"], 42.5);
+        assert_eq!(parsed["quotas"][0]["windows"][0]["resetsAt"], 1_795_870_000_000i64);
     }
 
     #[test]
