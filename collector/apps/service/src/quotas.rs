@@ -3,8 +3,7 @@
 //! Security & privacy invariants:
 //! - Never serialize, log, or upload credentials, refresh tokens, or raw API responses.
 //! - Never follow HTTP redirects when carrying third-party credentials.
-//! - Never probe undocumented local host RPCs; Antigravity only reads an explicit local cache
-//!   file if present and reports `unavailable` otherwise.
+//! - Only query usage from the CLI process we started; no login files or model requests.
 
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
@@ -17,6 +16,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
+
+mod local;
 
 const MAX_LOCAL_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_HTTP_RESPONSE_BYTES: usize = 256 * 1024;
@@ -172,15 +173,16 @@ fn user_home() -> Option<PathBuf> {
 
 /// Collect current quota snapshots across all supported harnesses on this machine.
 pub async fn collect_quotas_snapshot() -> Vec<AgentQuotaSnapshot> {
-    let mut out = tokio::task::spawn_blocking(|| {
+    let (codex, antigravity) = tokio::join!(local::codex(), local::antigravity());
+    let mut out = tokio::task::spawn_blocking(move || {
         let mut local = Vec::new();
-        if let Some(codex) = read_codex_quota() {
+        if let Some(codex) = codex.or_else(read_codex_quota) {
             local.push(codex);
         }
         if let Some(claude) = read_claude_desktop_quota() {
             local.push(claude);
         }
-        if let Some(ag) = read_antigravity_quota() {
+        if let Some(ag) = antigravity.or_else(read_antigravity_quota) {
             local.push(ag);
         }
         local
@@ -299,11 +301,14 @@ fn recent_jsonl_files(
     }
 }
 
-fn read_codex_quota() -> Option<AgentQuotaSnapshot> {
-    let home = std::env::var_os("CODEX_HOME")
+fn codex_home() -> Option<PathBuf> {
+    std::env::var_os("CODEX_HOME")
         .map(PathBuf::from)
-        .or_else(|| user_home().map(|h| h.join(".codex")))?;
-    read_codex_quota_from(&home.join("sessions"))
+        .or_else(|| user_home().map(|h| h.join(".codex")))
+}
+
+fn read_codex_quota() -> Option<AgentQuotaSnapshot> {
+    read_codex_quota_from(&codex_home()?.join("sessions"))
 }
 
 fn read_codex_quota_from(sessions: &Path) -> Option<AgentQuotaSnapshot> {
